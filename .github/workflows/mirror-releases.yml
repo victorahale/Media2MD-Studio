@@ -14,7 +14,7 @@ jobs:
     steps:
       - run: |
           shopt -s nullglob
-          for tag in $(gh release list -R "$UPSTREAM" --limit 100 --json tagName -q '.[].tagName'); do
+          for tag in $(gh release list -R "$UPSTREAM" --limit 100 --json tagName -q '.[].tagName' | tac); do
             if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
               echo "Đã có $tag, bỏ qua"; continue
             fi
