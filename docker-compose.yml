@@ -3,12 +3,13 @@ services:
     build: .
     container_name: media2md
     restart: unless-stopped
+    cpus: "4"
     ports:
       - "127.0.0.1:8000:8080"
     env_file: .env
     environment:
       - MAX_UPLOAD_MB=2000
-      - OMP_NUM_THREADS=8
+      - OMP_NUM_THREADS=4
     volumes:
       - hf-cache:/root/.cache/huggingface
 
