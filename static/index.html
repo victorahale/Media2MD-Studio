@@ -3,171 +3,382 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Media2MD Studio — Chuyển Video, Audio, Tài liệu &amp; Link Kênh sang MD / TXT</title>
+  <title>Media2MD Studio</title>
   <style>
-    :root { --bg: #0f172a; --card: #1e293b; --border: #334155; --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --accent-2: #22c55e; --warn: #f59e0b; }
+    :root {
+      --bg: #f5f6f8; --card: #ffffff; --border: #e4e7ec; --border-strong: #d0d5dd;
+      --text: #101828; --muted: #667085; --primary: #2563eb; --primary-hover: #1d4ed8;
+      --primary-soft: #eff4ff; --success: #16a34a; --danger: #dc2626; --danger-soft: #fef2f2;
+      --radius: 12px; --shadow: 0 1px 2px rgba(16,24,40,.05), 0 1px 3px rgba(16,24,40,.06);
+    }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
-    .wrap { max-width: 960px; margin: 28px auto; padding: 0 16px; }
-    .header { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
-    .badge { width: 52px; height: 52px; border-radius: 12px; background: linear-gradient(135deg, #38bdf8, #6366f1); display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 18px; color: #fff; }
-    .header h1 { margin: 0; font-size: 24px; }
-    .header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; margin-bottom: 16px; }
-    .card h2 { margin: 0 0 12px; font-size: 15px; color: var(--accent); }
-    .auth-card { border-color: var(--warn); display: none; }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
-    input[type="text"], input[type="password"], textarea, select { background: #0b1220; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; font-size: 13px; }
-    textarea { width: 100%; min-height: 92px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
-    .grow { flex: 1; min-width: 220px; }
-    button { background: var(--accent); color: #0f172a; border: none; border-radius: 8px; padding: 9px 14px; font-weight: 600; cursor: pointer; font-size: 13px; }
-    button.secondary { background: #334155; color: var(--text); }
-    button.success { background: var(--accent-2); color: #052e16; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    .dropzone { border: 2px dashed var(--border); border-radius: 10px; padding: 18px; text-align: center; color: var(--muted); cursor: pointer; margin-top: 8px; }
-    .dropzone.active { border-color: var(--accent); color: var(--text); }
-    .checks { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; margin-top: 8px; }
-    .progress-bar { width: 100%; height: 10px; background: #0b1220; border-radius: 99px; overflow: hidden; margin: 10px 0; }
-    .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width 0.25s; }
-    .logbox { background: #0b1220; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; max-height: 240px; overflow-y: auto; white-space: pre-wrap; color: #cbd5e1; }
-    .file-list { list-style: none; padding: 0; margin: 10px 0 0; }
-    .file-list li { display: flex; justify-content: space-between; align-items: center; padding: 7px 10px; border-bottom: 1px solid var(--border); font-size: 13px; }
+    html, body { margin: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+    [hidden] { display: none !important; }
+
+    /* ---------- Thanh trên cùng ---------- */
+    .topbar { background: var(--card); border-bottom: 1px solid var(--border); }
+    .topbar-inner { max-width: 880px; margin: 0 auto; padding: 14px 20px; display: flex; align-items: center; gap: 12px; }
+    .logo { width: 36px; height: 36px; border-radius: 9px; background: var(--primary); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 11.5px; letter-spacing: .3px; flex-shrink: 0; }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 650; }
+    .brand p { margin: 0; font-size: 12.5px; color: var(--muted); }
+    .spacer { flex: 1; }
+
+    /* ---------- Bố cục ---------- */
+    .wrap { max-width: 880px; margin: 24px auto 48px; padding: 0 20px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 20px; margin-bottom: 16px; }
+    .card-title { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; font-size: 15px; font-weight: 650; }
+    .step { width: 22px; height: 22px; border-radius: 50%; background: var(--primary-soft); color: var(--primary); font-size: 12px; font-weight: 700; display: grid; place-items: center; }
+    .hint { color: var(--muted); font-size: 12.5px; }
+    .label { display: block; font-size: 13px; font-weight: 550; margin: 0 0 6px; }
+
+    /* ---------- Ô nhập ---------- */
+    input[type="text"], input[type="password"], textarea, select {
+      width: 100%; background: #fff; color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px;
+      padding: 10px 12px; font-size: 14px; font-family: inherit; transition: border-color .15s, box-shadow .15s;
+    }
+    input:focus, textarea:focus, select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37,99,235,.15); }
+    textarea { min-height: 88px; resize: vertical; }
+    select { appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23667085' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; padding-right: 32px; }
+
+    /* ---------- Nút ---------- */
+    button { font-family: inherit; font-size: 14px; font-weight: 600; border-radius: 8px; padding: 10px 16px; cursor: pointer; border: 1px solid transparent; transition: background .15s, border-color .15s; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-ghost { background: #fff; color: var(--text); border-color: var(--border-strong); }
+    .btn-ghost:hover:not(:disabled) { background: #f9fafb; }
+    .btn-sm { padding: 6px 12px; font-size: 13px; }
+    .btn-block { width: 100%; padding: 12px 16px; font-size: 15px; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+
+    /* ---------- Màn hình đăng nhập ---------- */
+    .login { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
+    .login-card { width: 100%; max-width: 380px; background: var(--card); border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 12px 32px rgba(16,24,40,.08); padding: 32px 28px; }
+    .login-card .logo { width: 44px; height: 44px; font-size: 15px; margin: 0 auto 16px; border-radius: 11px; }
+    .login-card h2 { text-align: center; margin: 0 0 4px; font-size: 20px; font-weight: 650; }
+    .login-card .sub { text-align: center; color: var(--muted); margin: 0 0 24px; font-size: 13.5px; }
+    .pw-field { position: relative; }
+    .pw-field input { padding-right: 44px; }
+    .pw-toggle { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); background: none; border: none; padding: 8px; color: var(--muted); display: grid; place-items: center; }
+    .pw-toggle:hover { color: var(--text); }
+    .remember { display: flex; align-items: center; gap: 8px; margin: 14px 0 20px; font-size: 13.5px; color: var(--muted); cursor: pointer; user-select: none; }
+    .error { background: var(--danger-soft); color: var(--danger); border-radius: 8px; padding: 9px 12px; font-size: 13px; margin-top: 12px; }
+
+    /* ---------- Vùng thả tệp ---------- */
+    .dropzone { border: 1.5px dashed var(--border-strong); border-radius: 10px; padding: 26px 16px; text-align: center; cursor: pointer; background: #fafbfc; transition: border-color .15s, background .15s; }
+    .dropzone:hover, .dropzone.active { border-color: var(--primary); background: var(--primary-soft); }
+    .dropzone svg { color: var(--primary); margin-bottom: 6px; }
+    .dropzone strong { display: block; font-size: 14px; font-weight: 600; }
+    .file-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .chip { background: var(--primary-soft); color: var(--primary); border-radius: 99px; padding: 4px 10px; font-size: 12.5px; font-weight: 500; }
+    .divider { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; margin: 16px 0; }
+    .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+
+    details.more { margin-top: 12px; }
+    details.more summary { cursor: pointer; color: var(--primary); font-size: 13px; font-weight: 550; list-style: none; }
+    details.more summary::-webkit-details-marker { display: none; }
+    details.more summary::before { content: "+ "; }
+    details.more[open] summary::before { content: "− "; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .row > .grow { flex: 1; min-width: 200px; }
+    .row > select { width: auto; }
+
+    /* ---------- Tuỳ chọn ---------- */
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    @media (max-width: 640px) { .grid-3 { grid-template-columns: 1fr; } }
+    .checks { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: 16px; }
+    .checks label { display: flex; align-items: center; gap: 8px; font-size: 13.5px; cursor: pointer; user-select: none; }
+    input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--primary); margin: 0; }
+
+    /* ---------- Tiến trình & kết quả ---------- */
+    .status-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+    #statusText { color: var(--muted); font-size: 13.5px; }
+    .progress-bar { height: 6px; background: #eef0f3; border-radius: 99px; overflow: hidden; }
+    .progress-fill { height: 100%; width: 0%; background: var(--primary); transition: width .3s; }
+    .result { border: 1px solid var(--border); border-radius: 10px; margin-top: 14px; overflow: hidden; }
+    .result-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: #fafbfc; border-bottom: 1px solid var(--border); }
+    .result-name { flex: 1; font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .result textarea { border: none; border-radius: 0; min-height: 240px; font-size: 13.5px; line-height: 1.6; box-shadow: none; }
+    .empty { text-align: center; color: var(--muted); padding: 18px 0 6px; font-size: 13.5px; }
+    .logbox { margin-top: 10px; background: #f9fafb; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; max-height: 240px; overflow-y: auto; white-space: pre-wrap; color: #475467; }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="header">
-      <div class="badge">M2M</div>
-      <div>
-        <h1>Media2MD Studio Online</h1>
-        <p id="subtitle">Chuyển Link YouTube / TikTok / Facebook Reels, Video, Audio &amp; Tài liệu (PDF &amp; PDF Scan OCR, Ảnh chụp, DOCX, XLSX, PPTX, HTML, CSV, SRT) sang .md &amp; .txt</p>
+
+  <!-- ================= MÀN HÌNH ĐĂNG NHẬP ================= -->
+  <div id="loginScreen" class="login" hidden>
+    <form class="login-card" id="loginForm" autocomplete="on">
+      <div class="logo">M2M</div>
+      <h2>Media2MD Studio</h2>
+      <p class="sub">Nhập mật khẩu để tiếp tục</p>
+      <label class="label" for="appPassword">Mật khẩu</label>
+      <div class="pw-field">
+        <input id="appPassword" type="password" autocomplete="current-password" placeholder="••••••••" required />
+        <button type="button" class="pw-toggle" id="pwToggle" aria-label="Hiện mật khẩu" title="Hiện / ẩn mật khẩu"></button>
+      </div>
+      <label class="remember"><input type="checkbox" id="rememberPw" /> Ghi nhớ trên thiết bị này</label>
+      <button type="submit" class="btn-primary btn-block" id="loginBtn">Đăng nhập</button>
+      <div id="loginError" class="error" hidden></div>
+    </form>
+  </div>
+
+  <!-- ================= ỨNG DỤNG CHÍNH ================= -->
+  <div id="appScreen" hidden>
+    <div class="topbar">
+      <div class="topbar-inner">
+        <div class="logo">M2M</div>
+        <div class="brand">
+          <h1>Media2MD Studio</h1>
+          <p>Chuyển video, audio và tài liệu thành văn bản cho AI</p>
+        </div>
+        <div class="spacer"></div>
+        <button class="btn-ghost btn-sm" id="logoutBtn" hidden onclick="logout()">Đăng xuất</button>
       </div>
     </div>
 
-    <div id="authCard" class="card auth-card">
-      <h2 style="color:var(--warn);">Bảo mật: Nhập mật khẩu truy cập</h2>
-      <div class="row" style="margin-bottom:0;">
-        <input id="appPassword" type="password" class="grow" placeholder="Nhập mật khẩu máy chủ (APP_PASSWORD)..." />
-        <button class="secondary" onclick="saveSessionPw()">Ghi nhớ phiên này</button>
-      </div>
-    </div>
+    <div class="wrap">
+      <!-- Bước 1 -->
+      <div class="card">
+        <h2 class="card-title"><span class="step">1</span>Nguồn nội dung</h2>
 
-    <div class="card">
-      <h2>1. Link Video / Quét cả kênh &amp; Tải tệp lên</h2>
-      <div class="row">
-        <input id="channelUrl" type="text" class="grow" placeholder="Dán link kênh YouTube, TikTok, Reels hoặc Playlist để quét full link..." />
-        <select id="scanLimit">
-          <option value="20">20 link</option>
-          <option value="50" selected>50 link</option>
-        </select>
-        <button id="scanBtn" class="secondary" onclick="scanChannel()">Quét cả kênh</button>
-      </div>
-      <textarea id="urlList" placeholder="Mỗi dòng 1 link video (YouTube, Shorts, TikTok, Facebook Reels...) — dán trực tiếp Ctrl+V / Cmd+V"></textarea>
-      <div id="dropzone" class="dropzone" onclick="document.getElementById('fileInput').click()">
-        Kéo thả tệp Video, Audio, PDF (kể cả PDF Scan / Ảnh chụp OCR), Word, Excel, PowerPoint vào đây hoặc bấm để chọn nhiều tệp
-        <div id="limitHint" style="margin-top:4px; font-size:12px;"></div>
-        <div id="selectedFilesText" style="margin-top:6px; color:#38bdf8; font-size:12px;"></div>
-      </div>
-      <input id="fileInput" type="file" multiple style="display:none" />
-    </div>
+        <div id="dropzone" class="dropzone" onclick="document.getElementById('fileInput').click()">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg>
+          <strong>Kéo thả tệp vào đây hoặc bấm để chọn</strong>
+          <div class="hint">Video, audio, PDF (kể cả bản scan), ảnh, Word, Excel, PowerPoint</div>
+          <div id="limitHint" class="hint" style="margin-top:2px;"></div>
+          <div id="selectedFilesText" class="file-chips"></div>
+        </div>
+        <input id="fileInput" type="file" multiple hidden />
 
-    <div class="card">
-      <h2>2. Tuỳ chọn chuyển đổi</h2>
-      <div class="row">
-        <label>Định dạng:
-          <select id="outputFormat">
-            <option value="both">Cả .md và .txt</option>
-            <option value="md" selected>Chỉ Markdown (.md)</option>
-            <option value="txt">Chỉ Plain Text (.txt)</option>
-          </select>
-        </label>
-        <label>Ngôn ngữ:
-          <select id="language">
-            <option value="vi" selected>Tiếng Việt (vi)</option>
-            <option value="en">English (en)</option>
-            <option value="auto">Tự động (auto)</option>
-          </select>
-        </label>
-        <label>Model Whisper:
-          <select id="whisperModel">
-            <option value="small">small (Đóng sẵn - chạy tức thì)</option>
-            <option value="base">base (Siêu nhẹ)</option>
-            <option value="medium">medium (Chính xác cao, chậm hơn)</option>
-            <option value="large-v3-turbo" selected>large-v3-turbo (Cần RAM >= 4GiB)</option>
-          </select>
-        </label>
-      </div>
-      <div class="checks">
-        <label><input type="checkbox" id="preferCaptions" /> Ưu tiên phụ đề YouTube (1-2 giây)</label>
-        <label><input type="checkbox" id="includeTimestamps" /> Kèm mốc thời gian</label>
-        <label><input type="checkbox" id="includeFrontmatter" checked /> Kèm YAML Frontmatter</label>
-      </div>
-      <div class="row" style="margin-top:14px;">
-        <button id="convertBtn" onclick="startConvert()">Bắt đầu chuyển đổi</button>
-        <button id="zipBtn" class="success" type="button" style="display:none;" onclick="downloadZip()">Tải tất cả (.ZIP)</button>
-        <span id="statusText" style="color:var(--muted); font-size:13px;">Sẵn sàng</span>
-      </div>
-      <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
-    </div>
+        <div class="divider">hoặc dán link</div>
 
-    <div class="card">
-      <h2>3. Nhật ký &amp; Kết quả tải về</h2>
-      <div id="logBox" class="logbox">Chưa có tiến trình nào.</div>
-      <ul id="resultFiles" class="file-list"></ul>
+        <textarea id="urlList" placeholder="Mỗi dòng một link: YouTube, TikTok, Facebook Reels, Instagram..."></textarea>
+
+        <details class="more">
+          <summary>Lấy toàn bộ video của một kênh / playlist</summary>
+          <div class="row" style="margin-top:10px;">
+            <input id="channelUrl" type="text" class="grow" placeholder="Link kênh hoặc playlist" />
+            <select id="scanLimit">
+              <option value="20">20 video</option>
+              <option value="50" selected>50 video</option>
+            </select>
+            <button id="scanBtn" class="btn-ghost" onclick="scanChannel()">Quét kênh</button>
+          </div>
+        </details>
+      </div>
+
+      <!-- Bước 2 -->
+      <div class="card">
+        <h2 class="card-title"><span class="step">2</span>Tuỳ chọn</h2>
+        <div class="grid-3">
+          <div>
+            <label class="label" for="outputFormat">Định dạng</label>
+            <select id="outputFormat">
+              <option value="md" selected>Markdown (.md)</option>
+              <option value="txt">Văn bản (.txt)</option>
+              <option value="both">Cả hai</option>
+            </select>
+          </div>
+          <div>
+            <label class="label" for="language">Ngôn ngữ</label>
+            <select id="language">
+              <option value="vi" selected>Tiếng Việt</option>
+              <option value="en">English</option>
+              <option value="auto">Tự nhận diện</option>
+            </select>
+          </div>
+          <div>
+            <label class="label" for="whisperModel">Chất lượng nhận giọng nói</label>
+            <select id="whisperModel">
+              <option value="large-v3-turbo" selected>Cao nhất (large-v3-turbo)</option>
+              <option value="medium">Khá (medium)</option>
+              <option value="small">Nhanh (small)</option>
+              <option value="base">Rất nhanh (base)</option>
+            </select>
+          </div>
+        </div>
+        <div class="checks">
+          <label><input type="checkbox" id="includeFrontmatter" checked /> Thêm thông tin nguồn (YAML)</label>
+          <label><input type="checkbox" id="includeTimestamps" /> Kèm mốc thời gian</label>
+          <label><input type="checkbox" id="preferCaptions" /> Dùng phụ đề YouTube nếu có</label>
+        </div>
+      </div>
+
+      <button id="convertBtn" class="btn-primary btn-block" onclick="startConvert()">Bắt đầu chuyển đổi</button>
+
+      <!-- Bước 3 -->
+      <div class="card" style="margin-top:16px;">
+        <h2 class="card-title"><span class="step">3</span>Kết quả</h2>
+        <div class="status-row">
+          <span id="statusText">Sẵn sàng</span>
+          <button id="zipBtn" class="btn-ghost btn-sm" type="button" hidden onclick="downloadZip()">Tải tất cả (.zip)</button>
+        </div>
+        <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
+
+        <div id="previewBox"><div class="empty">Kết quả sẽ hiện ở đây sau khi chuyển đổi.</div></div>
+
+        <details class="more">
+          <summary>Nhật ký chi tiết</summary>
+          <div id="logBox" class="logbox">Chưa có tiến trình nào.</div>
+        </details>
+      </div>
     </div>
   </div>
 
   <script>
+    const EYE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const EYE_OFF = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.9 4.24A9.1 9.1 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.16 3.19"/><path d="M6.6 6.6C3.9 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="m2 2 20 20"/></svg>';
+    const PW_KEY = "m2m_pw";
+
+    let PW = "";
     let pickedFiles = [];
     let currentJobId = null;
-    const fileInput = document.getElementById("fileInput");
-    const dropzone = document.getElementById("dropzone");
+    const $ = id => document.getElementById(id);
 
-    function getPassword() {
-      return (document.getElementById("appPassword").value || sessionStorage.getItem("m2m_pw") || "").trim();
+    /* ---------- Lưu trữ an toàn ---------- */
+    function store(kind) { try { return window[kind]; } catch (_) { return null; } }
+    function readSavedPw() {
+      for (const k of ["sessionStorage", "localStorage"]) {
+        const s = store(k);
+        try { const v = s && s.getItem(PW_KEY); if (v) return v; } catch (_) {}
+      }
+      return "";
     }
-    function authHeaders(extra = {}) {
-      const pw = getPassword();
-      return pw ? { ...extra, "X-App-Password": pw } : extra;
+    function savePw(pw, remember) {
+      clearSavedPw();
+      const s = store(remember ? "localStorage" : "sessionStorage");
+      try { s && s.setItem(PW_KEY, pw); } catch (_) {}
     }
-    function saveSessionPw() {
-      const pw = document.getElementById("appPassword").value.trim();
-      if (pw) {
-        sessionStorage.setItem("m2m_pw", pw);
-        document.getElementById("statusText").textContent = "Đã lưu mật khẩu cho phiên duyệt web hiện tại.";
+    function clearSavedPw() {
+      for (const k of ["sessionStorage", "localStorage"]) {
+        const s = store(k);
+        try { s && s.removeItem(PW_KEY); } catch (_) {}
       }
     }
 
-    async function loadConfig() {
-      try {
-        const res = await fetch("/api/config");
-        const cfg = await res.json();
-        if (cfg.require_password) {
-          document.getElementById("authCard").style.display = "block";
-          const saved = sessionStorage.getItem("m2m_pw");
-          if (saved) document.getElementById("appPassword").value = saved;
-        }
-        document.getElementById("limitHint").textContent = `Giới hạn an toàn: tối đa ${cfg.max_upload_mb} MB/tệp, ${cfg.max_urls_per_job} link/lần`;
-      } catch (_) {}
+    function authHeaders(extra = {}) {
+      return PW ? { ...extra, "X-App-Password": PW } : extra;
     }
-    loadConfig();
 
-    function renderPickedFiles() {
-      document.getElementById("selectedFilesText").textContent = pickedFiles.length ? `Đã chọn ${pickedFiles.length} tệp: ${pickedFiles.map(f => f.name).join(", ")}` : "";
+    /* ---------- Đăng nhập ---------- */
+    // Kiểm tra mật khẩu thật với máy chủ: sai -> 401, đúng -> 404 (tệp kiểm tra không tồn tại)
+    async function checkPassword(pw) {
+      const res = await fetch("/api/jobs/_auth_check/download/_", { headers: { "X-App-Password": pw } });
+      return res.status !== 401;
     }
+
+    function showApp(requirePw) {
+      $("loginScreen").hidden = true;
+      $("appScreen").hidden = false;
+      $("logoutBtn").hidden = !requirePw;
+    }
+    function showLogin(message) {
+      $("appScreen").hidden = true;
+      $("loginScreen").hidden = false;
+      $("loginError").hidden = !message;
+      $("loginError").textContent = message || "";
+      setTimeout(() => $("appPassword").focus(), 50);
+    }
+    function logout() {
+      PW = "";
+      clearSavedPw();
+      $("appPassword").value = "";
+      showLogin("");
+    }
+
+    $("pwToggle").innerHTML = EYE;
+    $("pwToggle").addEventListener("click", () => {
+      const input = $("appPassword");
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      $("pwToggle").innerHTML = show ? EYE_OFF : EYE;
+      $("pwToggle").setAttribute("aria-label", show ? "Ẩn mật khẩu" : "Hiện mật khẩu");
+      input.focus();
+    });
+
+    $("loginForm").addEventListener("submit", async e => {
+      e.preventDefault();
+      const pw = $("appPassword").value.trim();
+      if (!pw) return;
+      const btn = $("loginBtn");
+      btn.disabled = true;
+      btn.textContent = "Đang kiểm tra...";
+      $("loginError").hidden = true;
+      try {
+        if (await checkPassword(pw)) {
+          PW = pw;
+          savePw(pw, $("rememberPw").checked);
+          $("appPassword").type = "password";
+          $("pwToggle").innerHTML = EYE;
+          showApp(true);
+        } else {
+          showLogin("Mật khẩu không đúng. Vui lòng thử lại.");
+          $("appPassword").select();
+        }
+      } catch (_) {
+        showLogin("Không kết nối được máy chủ. Vui lòng thử lại.");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Đăng nhập";
+      }
+    });
+
+    async function init() {
+      let cfg = {};
+      try { cfg = await (await fetch("/api/config")).json(); } catch (_) {}
+      if (cfg.max_upload_mb) {
+        $("limitHint").textContent = `Tối đa ${cfg.max_upload_mb} MB/tệp · ${cfg.max_urls_per_job} link/lần`;
+      }
+      if (!cfg.require_password) return showApp(false);
+      const saved = readSavedPw();
+      if (saved) {
+        try {
+          if (await checkPassword(saved)) { PW = saved; return showApp(true); }
+        } catch (_) {}
+        clearSavedPw();
+      }
+      showLogin("");
+    }
+    init();
+
+    /* ---------- Chọn tệp ---------- */
+    function fmtSize(b) {
+      if (b >= 1073741824) return (b / 1073741824).toFixed(1) + " GB";
+      if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB";
+      return Math.max(1, Math.round(b / 1024)) + " KB";
+    }
+    function renderPickedFiles() {
+      const box = $("selectedFilesText");
+      box.innerHTML = "";
+      pickedFiles.forEach(f => {
+        const c = document.createElement("span");
+        c.className = "chip";
+        c.textContent = `${f.name} · ${fmtSize(f.size)}`;
+        box.appendChild(c);
+      });
+    }
+    const fileInput = $("fileInput");
+    const dropzone = $("dropzone");
     fileInput.addEventListener("change", () => { pickedFiles = Array.from(fileInput.files); renderPickedFiles(); });
     dropzone.addEventListener("dragover", e => { e.preventDefault(); dropzone.classList.add("active"); });
     dropzone.addEventListener("dragleave", () => dropzone.classList.remove("active"));
     dropzone.addEventListener("drop", e => { e.preventDefault(); dropzone.classList.remove("active"); pickedFiles = Array.from(e.dataTransfer.files); renderPickedFiles(); });
 
+    /* ---------- Tiện ích ---------- */
     function appendLog(msg) {
-      const box = document.getElementById("logBox");
+      const box = $("logBox");
       box.textContent = (box.textContent === "Chưa có tiến trình nào." ? "" : box.textContent + "\n") + msg;
       box.scrollTop = box.scrollHeight;
+    }
+    function setStatus(msg) { $("statusText").textContent = msg; }
+    function handleAuthFail(res) {
+      if (res.status === 401) { logout(); showLogin("Phiên đăng nhập đã hết hạn hoặc mật khẩu đã đổi. Vui lòng đăng nhập lại."); return true; }
+      return false;
     }
 
     async function secureDownload(url, filename) {
       const res = await fetch(url, { headers: authHeaders() });
+      if (handleAuthFail(res)) return;
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         return alert(err.detail || "Không tải được tệp.");
@@ -181,55 +392,109 @@
       a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     }
-
     function downloadZip() {
       if (currentJobId) secureDownload(`/api/jobs/${currentJobId}/download-all`, `Media2MD_${currentJobId}.zip`);
     }
 
+    async function copyText(text, ta, btn) {
+      try { await navigator.clipboard.writeText(text); }
+      catch (_) { ta.select(); document.execCommand("copy"); }
+      btn.textContent = "Đã copy ✓";
+      setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+    }
+
+    async function renderResult(jobId, f) {
+      const url = `/api/jobs/${jobId}/download/${encodeURIComponent(f)}`;
+      const fname = f.split("/").pop();
+      const card = document.createElement("div");
+      card.className = "result";
+      const head = document.createElement("div");
+      head.className = "result-head";
+      const name = document.createElement("span");
+      name.className = "result-name";
+      name.textContent = fname;
+      name.title = fname;
+      head.appendChild(name);
+
+      const isText = /\.(md|txt)$/i.test(f);
+      let ta = null, text = "";
+      if (isText) {
+        const res = await fetch(url, { headers: authHeaders() });
+        if (res.ok) {
+          text = await res.text();
+          const copyBtn = document.createElement("button");
+          copyBtn.className = "btn-primary btn-sm";
+          copyBtn.textContent = "Copy";
+          ta = document.createElement("textarea");
+          ta.readOnly = true;
+          ta.value = text;
+          copyBtn.onclick = () => copyText(text, ta, copyBtn);
+          head.appendChild(copyBtn);
+        }
+      }
+      const dlBtn = document.createElement("button");
+      dlBtn.className = "btn-ghost btn-sm";
+      dlBtn.textContent = "Tải về";
+      dlBtn.onclick = () => secureDownload(url, fname);
+      head.appendChild(dlBtn);
+
+      card.appendChild(head);
+      if (ta) card.appendChild(ta);
+      $("previewBox").appendChild(card);
+    }
+
+    /* ---------- Quét kênh ---------- */
     async function scanChannel() {
-      const url = document.getElementById("channelUrl").value.trim();
-      const maxItems = parseInt(document.getElementById("scanLimit").value, 10);
+      const url = $("channelUrl").value.trim();
+      const maxItems = parseInt($("scanLimit").value, 10);
       if (!url) return alert("Hãy dán link kênh trước khi quét.");
-      const btn = document.getElementById("scanBtn");
+      const btn = $("scanBtn");
       btn.disabled = true;
-      document.getElementById("statusText").textContent = "Đang quét danh sách link từ kênh...";
+      setStatus("Đang quét danh sách video từ kênh...");
       try {
         const res = await fetch("/api/scan-channel", {
           method: "POST",
           headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ url, max_items: maxItems }),
         });
+        if (handleAuthFail(res)) return;
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Lỗi quét kênh");
-        const box = document.getElementById("urlList");
+        const box = $("urlList");
         box.value = (box.value.trim() ? box.value.trim() + "\n" : "") + data.links.join("\n");
-        document.getElementById("statusText").textContent = `Đã quét được ${data.count} link video.`;
-      } catch (err) { alert(err.message); } finally { btn.disabled = false; }
+        setStatus(`Đã thêm ${data.count} link video.`);
+      } catch (err) { alert(err.message); setStatus("Sẵn sàng"); } finally { btn.disabled = false; }
     }
 
+    /* ---------- Chuyển đổi ---------- */
     async function startConvert() {
+      if (!pickedFiles.length && !$("urlList").value.trim()) {
+        return alert("Hãy chọn tệp hoặc dán link trước khi chuyển đổi.");
+      }
       const fd = new FormData();
       pickedFiles.forEach(f => fd.append("files", f));
-      fd.append("urls", document.getElementById("urlList").value);
-      fd.append("output_format", document.getElementById("outputFormat").value);
-      fd.append("language", document.getElementById("language").value);
-      fd.append("whisper_model", document.getElementById("whisperModel").value);
-      fd.append("prefer_captions", document.getElementById("preferCaptions").checked);
-      fd.append("include_timestamps", document.getElementById("includeTimestamps").checked);
-      fd.append("include_frontmatter", document.getElementById("includeFrontmatter").checked);
-      fd.append("max_items", document.getElementById("scanLimit").value);
+      fd.append("urls", $("urlList").value);
+      fd.append("output_format", $("outputFormat").value);
+      fd.append("language", $("language").value);
+      fd.append("whisper_model", $("whisperModel").value);
+      fd.append("prefer_captions", $("preferCaptions").checked);
+      fd.append("include_timestamps", $("includeTimestamps").checked);
+      fd.append("include_frontmatter", $("includeFrontmatter").checked);
+      fd.append("max_items", $("scanLimit").value);
 
-      const btn = document.getElementById("convertBtn");
+      const btn = $("convertBtn");
       btn.disabled = true;
+      btn.textContent = "Đang xử lý...";
       currentJobId = null;
-      document.getElementById("zipBtn").style.display = "none";
-      document.getElementById("resultFiles").innerHTML = "";
-      document.getElementById("logBox").textContent = "Đang kết nối máy chủ...";
-      document.getElementById("progressFill").style.width = "8%";
-      document.getElementById("statusText").textContent = "Đang xử lý...";
+      $("zipBtn").hidden = true;
+      $("previewBox").innerHTML = "";
+      $("logBox").textContent = "Đang kết nối máy chủ...";
+      $("progressFill").style.width = "6%";
+      setStatus(pickedFiles.length ? "Đang tải tệp lên..." : "Đang xử lý...");
 
       try {
         const res = await fetch("/api/convert-stream", { method: "POST", headers: authHeaders(), body: fd });
+        if (handleAuthFail(res)) return;
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
           throw new Error(errData.detail || `Lỗi máy chủ (${res.status})`);
@@ -249,44 +514,35 @@
             if (ev.type === "ping") continue;
             if (ev.type === "log") {
               appendLog(ev.message);
-              document.getElementById("statusText").textContent = ev.message;
+              setStatus(ev.message);
             } else if (ev.type === "progress") {
               appendLog(ev.message);
-              const pct = ev.total > 0 ? Math.round((ev.completed / ev.total) * 100) : 50;
-              document.getElementById("progressFill").style.width = pct + "%";
-              document.getElementById("statusText").textContent = `Đã xong ${ev.completed}/${ev.total}`;
+              const pct = ev.total > 0 ? Math.max(6, Math.round((ev.completed / ev.total) * 100)) : 50;
+              $("progressFill").style.width = pct + "%";
+              setStatus(`Đã xong ${ev.completed}/${ev.total}`);
             } else if (ev.type === "done") {
               appendLog(ev.message);
-              document.getElementById("progressFill").style.width = "100%";
-              document.getElementById("statusText").textContent = "Hoàn tất!";
+              $("progressFill").style.width = "100%";
               currentJobId = ev.job_id;
               if (ev.files && ev.files.length > 0) {
-                document.getElementById("zipBtn").style.display = "inline-block";
-                const ul = document.getElementById("resultFiles");
-                ev.files.forEach(f => {
-                  const li = document.createElement("li");
-                  const span = document.createElement("span");
-                  span.textContent = f;
-                  const dlBtn = document.createElement("button");
-                  dlBtn.className = "secondary";
-                  dlBtn.textContent = "Tải về";
-                  dlBtn.onclick = () => secureDownload(`/api/jobs/${ev.job_id}/download/${encodeURIComponent(f)}`, f.split("/").pop());
-                  li.appendChild(span);
-                  li.appendChild(dlBtn);
-                  ul.appendChild(li);
-                });
+                setStatus(`Hoàn tất · ${ev.files.length} tệp`);
+                if (ev.files.length > 1) $("zipBtn").hidden = false;
+                for (const f of ev.files) await renderResult(ev.job_id, f);
+              } else {
+                setStatus("Không tạo được tệp nào — mở “Nhật ký chi tiết” để xem lỗi.");
               }
             } else if (ev.type === "error") {
               appendLog(ev.message);
-              document.getElementById("statusText").textContent = "Gặp lỗi khi xử lý";
+              setStatus("Gặp lỗi khi xử lý — mở “Nhật ký chi tiết” để xem.");
             }
           }
         }
       } catch (err) {
         appendLog("LỖI: " + err.message);
-        document.getElementById("statusText").textContent = "Lỗi kết nối / bảo mật";
+        setStatus("Lỗi: " + err.message);
       } finally {
         btn.disabled = false;
+        btn.textContent = "Bắt đầu chuyển đổi";
       }
     }
   </script>
