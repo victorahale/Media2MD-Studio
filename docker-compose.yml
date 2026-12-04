@@ -1,9 +1,18 @@
 services:
-  media2md-web:
+  media2md:
     build: .
-    container_name: media2md-studio-web
-    environment:
-      - PORT=8080
-    ports:
-      - "8000:8080"
+    container_name: media2md
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8080"
+    env_file: .env
+    environment:
+      - MAX_UPLOAD_MB=2000
+      - OMP_NUM_THREADS=8
+    volumes:
+      - hf-cache:/root/.cache/huggingface
+
+volumes:
+  hf-cache:
+    name: hf-cache
+    
