@@ -77,6 +77,11 @@ class ConvertOptions:
     prefer_captions: bool = True
     initial_prompt: str = DEFAULT_INITIAL_PROMPT
     overwrite: bool = False
+    cancel_check: Callable[[], bool] | None = None
+
+
+class JobCancelled(Exception):
+    """Người dùng đã huỷ tiến trình."""
 
 
 @dataclass
@@ -1100,6 +1105,8 @@ def _transcribe_media(
             t_start = time.time()
             last_report = 0.0
             for s in segs:
+                if options.cancel_check and options.cancel_check():
+                    raise JobCancelled("Đã huỷ theo yêu cầu.")
                 raw_segments.append((float(s.start), (s.text or "").strip()))
                 now = time.time()
                 if on_status and duration > 0 and now - last_report >= 3:
@@ -1360,6 +1367,8 @@ def convert_batch(
     results: list[ConvertResult] = []
     total = len(jobs)
     for idx, (kind, src, out_dir) in enumerate(jobs, 1):
+        if opts.cancel_check and opts.cancel_check():
+            raise JobCancelled("Đã huỷ theo yêu cầu.")
         if on_status:
             on_status(f"[{idx}/{total}] Bắt đầu xử lý: {src if kind == 'url' else Path(src).name}")
         res = (
@@ -1370,6 +1379,8 @@ def convert_batch(
         results.append(res)
         if on_progress:
             on_progress(idx, total, res)
+        if opts.cancel_check and opts.cancel_check():
+            raise JobCancelled("Đã huỷ theo yêu cầu.")
     return results
 
 

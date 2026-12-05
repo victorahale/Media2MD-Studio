@@ -47,6 +47,8 @@
     .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
     .btn-ghost { background: #fff; color: var(--text); border-color: var(--border-strong); }
     .btn-ghost:hover:not(:disabled) { background: #f9fafb; }
+    .btn-danger { color: var(--danger); }
+    .btn-danger:hover:not(:disabled) { background: var(--danger-soft) !important; border-color: #fca5a5; }
     .btn-sm { padding: 6px 12px; font-size: 13px; }
     .btn-block { width: 100%; padding: 12px 16px; font-size: 15px; }
     button:disabled { opacity: .55; cursor: not-allowed; }
@@ -223,7 +225,10 @@
         <h2 class="card-title"><span class="step">3</span>Kết quả</h2>
         <div class="status-row">
           <span id="statusText">Sẵn sàng</span>
-          <button id="zipBtn" class="btn-ghost btn-sm" type="button" hidden onclick="downloadZip()">Tải tất cả (.zip)</button>
+          <span class="row">
+            <button id="cancelBtn" class="btn-ghost btn-sm btn-danger" type="button" hidden onclick="cancelJob()">Huỷ</button>
+            <button id="zipBtn" class="btn-ghost btn-sm" type="button" hidden onclick="downloadZip()">Tải tất cả (.zip)</button>
+          </span>
         </div>
         <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
 
@@ -284,6 +289,7 @@
       $("loginScreen").hidden = true;
       $("appScreen").hidden = false;
       $("logoutBtn").hidden = !requirePw;
+      resumeJob();
     }
     function showLogin(message) {
       $("appScreen").hidden = true;
@@ -584,10 +590,134 @@
     }
 
     /* ---------- Chuyển đổi ---------- */
+    const JOB_KEY = "m2m_job";
+    let fileIdx = 1, fileTotal = 1, pollTimer = null, jobFinished = false;
+
+    function saveJob(id) { const s = store("localStorage"); try { id ? s.setItem(JOB_KEY, id) : s.removeItem(JOB_KEY); } catch (_) {} }
+    function loadJob() { const s = store("localStorage"); try { return s.getItem(JOB_KEY) || ""; } catch (_) { return ""; } }
+
+    function setRunning(on) {
+      if (!on) jobFinished = true;
+      const btn = $("convertBtn");
+      btn.disabled = on;
+      btn.textContent = on ? "Đang xử lý..." : "Bắt đầu chuyển đổi";
+      $("cancelBtn").hidden = !on;
+      $("cancelBtn").disabled = false;
+      $("cancelBtn").textContent = "Huỷ";
+    }
+
+    function resetResultArea(msg) {
+      currentJobId = null;
+      fileIdx = 1; fileTotal = 1;
+      $("zipBtn").hidden = true;
+      $("previewBox").innerHTML = "";
+      $("logBox").textContent = msg;
+      $("progressFill").style.width = "6%";
+    }
+
+    async function showFiles(jobId, files) {
+      if (files && files.length > 1) $("zipBtn").hidden = false;
+      for (const f of files || []) await renderResult(jobId, f);
+    }
+
+    // Xử lý một sự kiện tiến độ (dùng chung cho luồng trực tiếp và khi tải lại trang)
+    async function handleEvent(ev) {
+      if (ev.type === "ping") return;
+      if (ev.type === "job") {
+        currentJobId = ev.job_id;
+        saveJob(ev.job_id);
+      } else if (ev.type === "log") {
+        const m = /^\[(\d+)\/(\d+)\]/.exec(ev.message);
+        if (m) { fileIdx = +m[1]; fileTotal = +m[2]; }
+        const pm = /^Đang bóc băng: (\d+)%/.exec(ev.message);
+        if (pm) {
+          replaceLastLog(ev.message);
+          const pct = ((fileIdx - 1) + (+pm[1]) / 100) / fileTotal * 100;
+          $("progressFill").style.width = Math.max(6, Math.round(pct)) + "%";
+        } else {
+          appendLog(ev.message);
+        }
+        setStatus(fileTotal > 1 && !ev.message.startsWith("[") ? `[${fileIdx}/${fileTotal}] ${ev.message}` : ev.message);
+      } else if (ev.type === "progress") {
+        appendLog(ev.message);
+        const pct = ev.total > 0 ? Math.max(6, Math.round((ev.completed / ev.total) * 100)) : 50;
+        $("progressFill").style.width = pct + "%";
+        setStatus(`Đã xong ${ev.completed}/${ev.total}`);
+      } else if (ev.type === "done") {
+        appendLog(ev.message);
+        $("progressFill").style.width = "100%";
+        currentJobId = ev.job_id;
+        setRunning(false);
+        if (ev.files && ev.files.length > 0) {
+          setStatus(`Hoàn tất · ${ev.files.length} tệp`);
+          await showFiles(ev.job_id, ev.files);
+        } else {
+          setStatus("Không tạo được tệp nào — mở “Nhật ký chi tiết” để xem lỗi.");
+        }
+      } else if (ev.type === "cancelled") {
+        appendLog(ev.message);
+        currentJobId = ev.job_id;
+        setRunning(false);
+        setStatus(ev.message);
+        await showFiles(ev.job_id, ev.files);
+      } else if (ev.type === "error") {
+        appendLog(ev.message);
+        setRunning(false);
+        setStatus("Gặp lỗi khi xử lý — mở “Nhật ký chi tiết” để xem.");
+      }
+    }
+
+    async function cancelJob() {
+      if (!currentJobId) return;
+      if (!confirm("Huỷ tiến trình đang chạy?")) return;
+      $("cancelBtn").disabled = true;
+      $("cancelBtn").textContent = "Đang huỷ...";
+      setStatus("Đang dừng... (có thể mất vài giây)");
+      try {
+        const res = await fetch(`/api/jobs/${currentJobId}/cancel`, { method: "POST", headers: authHeaders() });
+        handleAuthFail(res);
+      } catch (_) {}
+    }
+
+    // Tải lại trang: lấy lại tiến trình gần nhất (đang chạy hoặc đã xong)
+    async function resumeJob() {
+      const id = loadJob();
+      if (!id) return;
+      let since = 0;
+      resetResultArea("Đang khôi phục tiến trình gần nhất...");
+      currentJobId = id;
+      setStatus("Đang khôi phục...");
+      const poll = async () => {
+        try {
+          const res = await fetch(`/api/jobs/${id}/events?since=${since}`, { headers: authHeaders() });
+          if (handleAuthFail(res)) return;
+          if (res.status === 404) {
+            saveJob("");
+            resetResultArea("Chưa có tiến trình nào.");
+            $("progressFill").style.width = "0%";
+            setStatus("Sẵn sàng");
+            return;
+          }
+          const data = await res.json();
+          if (since === 0 && data.events.length) $("logBox").textContent = "Chưa có tiến trình nào.";
+          for (const ev of data.events) await handleEvent(ev);
+          since = data.next;
+          if (data.status === "running") {
+            setRunning(true);
+            pollTimer = setTimeout(poll, 2000);
+          }
+        } catch (_) {
+          pollTimer = setTimeout(poll, 4000);
+        }
+      };
+      poll();
+    }
+
     async function startConvert() {
       if (!pickedFiles.length && !$("urlList").value.trim()) {
         return alert("Hãy chọn tệp hoặc dán link trước khi chuyển đổi.");
       }
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
       const fd = new FormData();
       pickedFiles.forEach(f => fd.append("files", f));
       fd.append("urls", $("urlList").value);
@@ -599,17 +729,13 @@
       fd.append("include_frontmatter", $("includeFrontmatter").checked);
       fd.append("max_items", $("scanLimit").value);
 
-      const btn = $("convertBtn");
-      btn.disabled = true;
-      btn.textContent = "Đang xử lý...";
-      currentJobId = null;
-      $("zipBtn").hidden = true;
-      $("previewBox").innerHTML = "";
-      $("logBox").textContent = "Đang kết nối máy chủ...";
-      $("progressFill").style.width = "6%";
+      saveJob("");
+      resetResultArea("Đang kết nối máy chủ...");
+      setRunning(true);
+      jobFinished = false;
+      $("cancelBtn").hidden = true;  // hiện lại khi máy chủ báo mã tiến trình
       setStatus(pickedFiles.length ? "Đang tải tệp lên..." : "Đang xử lý...");
 
-      let fileIdx = 1, fileTotal = 1;
       try {
         const res = await fetch("/api/convert-stream", { method: "POST", headers: authHeaders(), body: fd });
         if (handleAuthFail(res)) return;
@@ -629,47 +755,19 @@
           for (const line of lines) {
             if (!line.trim()) continue;
             const ev = JSON.parse(line);
-            if (ev.type === "ping") continue;
-            if (ev.type === "log") {
-              const m = /^\[(\d+)\/(\d+)\]/.exec(ev.message);
-              if (m) { fileIdx = +m[1]; fileTotal = +m[2]; }
-              const pm = /^Đang bóc băng: (\d+)%/.exec(ev.message);
-              if (pm) {
-                replaceLastLog(ev.message);
-                const pct = ((fileIdx - 1) + (+pm[1]) / 100) / fileTotal * 100;
-                $("progressFill").style.width = Math.max(6, Math.round(pct)) + "%";
-              } else {
-                appendLog(ev.message);
-              }
-              setStatus(fileTotal > 1 && !ev.message.startsWith("[") ? `[${fileIdx}/${fileTotal}] ${ev.message}` : ev.message);
-            } else if (ev.type === "progress") {
-              appendLog(ev.message);
-              const pct = ev.total > 0 ? Math.max(6, Math.round((ev.completed / ev.total) * 100)) : 50;
-              $("progressFill").style.width = pct + "%";
-              setStatus(`Đã xong ${ev.completed}/${ev.total}`);
-            } else if (ev.type === "done") {
-              appendLog(ev.message);
-              $("progressFill").style.width = "100%";
-              currentJobId = ev.job_id;
-              if (ev.files && ev.files.length > 0) {
-                setStatus(`Hoàn tất · ${ev.files.length} tệp`);
-                if (ev.files.length > 1) $("zipBtn").hidden = false;
-                for (const f of ev.files) await renderResult(ev.job_id, f);
-              } else {
-                setStatus("Không tạo được tệp nào — mở “Nhật ký chi tiết” để xem lỗi.");
-              }
-            } else if (ev.type === "error") {
-              appendLog(ev.message);
-              setStatus("Gặp lỗi khi xử lý — mở “Nhật ký chi tiết” để xem.");
-            }
+            if (ev.type === "job") $("cancelBtn").hidden = false;
+            await handleEvent(ev);
           }
         }
       } catch (err) {
         appendLog("LỖI: " + err.message);
         setStatus("Lỗi: " + err.message);
       } finally {
-        btn.disabled = false;
-        btn.textContent = "Bắt đầu chuyển đổi";
+        if (!jobFinished) {
+          // Mất kết nối giữa chừng nhưng máy chủ vẫn chạy: chuyển sang theo dõi định kỳ
+          if (currentJobId) resumeJob();
+          else setRunning(false);
+        }
       }
     }
   </script>

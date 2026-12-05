@@ -69,6 +69,8 @@ class WebJob:
     status: str = "queued"
     files: list[str] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
+    events: list[dict[str, Any]] = field(default_factory=list)
+    cancel: threading.Event = field(default_factory=threading.Event)
 
 
 JOBS: dict[str, WebJob] = {}
@@ -86,7 +88,7 @@ def _verify_password(provided: str | None) -> None:
 def _cleanup_old_jobs(max_age_sec: int = 3600 * 3) -> None:
     now = time.time()
     with JOBS_LOCK:
-        stale = [jid for jid, j in JOBS.items() if now - j.created_at > max_age_sec and j.status in ("done", "error")]
+        stale = [jid for jid, j in JOBS.items() if now - j.created_at > max_age_sec and j.status in ("done", "error", "cancelled")]
         for jid in stale:
             job = JOBS.pop(jid, None)
             if job:
@@ -261,16 +263,23 @@ async def convert_stream(
         include_frontmatter=include_frontmatter,
         prefer_captions=prefer_captions,
         overwrite=True,
+        cancel_check=job.cancel.is_set,
     )
     effective_limit = min(max(1, max_items), MAX_URLS_PER_JOB) if max_items > 0 else MAX_URLS_PER_JOB
 
     ev_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
 
     def _emit(payload: dict[str, Any]) -> None:
+        with JOBS_LOCK:
+            job.events.append(payload)
         ev_q.put(payload)
+
+    def _list_outputs() -> list[str]:
+        return sorted([str(p.relative_to(out_dir)).replace("\\", "/") for p in out_dir.rglob("*") if p.is_file()])
 
     def _worker() -> None:
         try:
+            _emit({"type": "job", "job_id": job_id})
             _emit({"type": "log", "message": f"Đã nhận {len(inputs)} nguồn đầu vào (Model: {whisper_model})."})
 
             def _on_status(msg: str) -> None:
@@ -293,11 +302,17 @@ async def convert_stream(
                 max_items=effective_limit,
                 on_status=_on_status,
             )
-            out_files = sorted([str(p.relative_to(out_dir)).replace("\\", "/") for p in out_dir.rglob("*") if p.is_file()])
+            out_files = _list_outputs()
             with JOBS_LOCK:
                 job.files = out_files
                 job.status = "done"
             _emit({"type": "done", "job_id": job_id, "files": out_files, "message": f"Hoàn tất! Đã tạo {len(out_files)} tệp kết quả."})
+        except cc.JobCancelled:
+            out_files = _list_outputs()
+            with JOBS_LOCK:
+                job.files = out_files
+                job.status = "cancelled"
+            _emit({"type": "cancelled", "job_id": job_id, "files": out_files, "message": f"Đã huỷ tiến trình. Giữ lại {len(out_files)} tệp đã xong."})
         except Exception as exc:
             with JOBS_LOCK:
                 job.status = "error"
@@ -322,6 +337,37 @@ async def convert_stream(
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.get("/api/jobs/{job_id}/events")
+def job_events(
+    job_id: str,
+    since: int = 0,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Lấy lại tiến độ của một tiến trình (dùng khi tải lại trang)."""
+    _verify_password(x_app_password)
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình (có thể đã hết hạn).")
+        events = job.events[max(0, since):]
+        return {"status": job.status, "events": events, "next": since + len(events)}
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(
+    job_id: str,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _verify_password(x_app_password)
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình.")
+        if job.status == "running":
+            job.cancel.set()
+        return {"status": job.status}
 
 
 @app.get("/api/jobs/{job_id}/download/{file_path:path}")
