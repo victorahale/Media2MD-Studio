@@ -100,6 +100,16 @@
     .result-name { flex: 1; font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .result textarea { border: none; border-radius: 0; min-height: 240px; font-size: 13.5px; line-height: 1.6; box-shadow: none; }
     .empty { text-align: center; color: var(--muted); padding: 18px 0 6px; font-size: 13.5px; }
+    .summary { border-bottom: 1px solid var(--border); background: #fbfcff; padding: 14px 16px; }
+    .summary-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .summary-head strong { flex: 1; font-size: 13.5px; color: var(--primary); }
+    .summary-body { font-size: 14px; line-height: 1.65; }
+    .summary-body h3 { font-size: 14px; margin: 12px 0 4px; }
+    .summary-body h3:first-child { margin-top: 0; }
+    .summary-body ul { margin: 4px 0; padding-left: 20px; }
+    .summary-body li { margin: 3px 0; }
+    .summary-body p { margin: 4px 0; }
+    .summary-note { color: var(--muted); font-size: 12.5px; margin-top: 8px; }
     .logbox { margin-top: 10px; background: #f9fafb; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; max-height: 240px; overflow-y: auto; white-space: pre-wrap; color: #475467; }
   </style>
 </head>
@@ -231,6 +241,7 @@
     const PW_KEY = "m2m_pw";
 
     let PW = "";
+    let SUMMARY_ON = false;
     let pickedFiles = [];
     let currentJobId = null;
     const $ = id => document.getElementById(id);
@@ -326,6 +337,7 @@
     async function init() {
       let cfg = {};
       try { cfg = await (await fetch("/api/config")).json(); } catch (_) {}
+      SUMMARY_ON = !!cfg.summary_enabled;
       if (cfg.max_upload_mb) {
         $("limitHint").textContent = `Tối đa ${cfg.max_upload_mb} MB/tệp · ${cfg.max_urls_per_job} link/lần`;
       }
@@ -403,6 +415,79 @@
       setTimeout(() => { btn.textContent = "Copy"; }, 1500);
     }
 
+    function escapeHtml(t) {
+      return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+    // Hiển thị Markdown đơn giản: tiêu đề, gạch đầu dòng, chữ đậm
+    function miniMarkdown(md) {
+      const out = [];
+      let inList = false;
+      const inline = t => escapeHtml(t).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+      for (const raw of md.split("\n")) {
+        const line = raw.trim();
+        const li = line.match(/^[-*•]\s+(.*)$/) || line.match(/^\d+[.)]\s+(.*)$/);
+        if (li) {
+          if (!inList) { out.push("<ul>"); inList = true; }
+          out.push(`<li>${inline(li[1])}</li>`);
+          continue;
+        }
+        if (inList) { out.push("</ul>"); inList = false; }
+        const h = line.match(/^#{1,6}\s+(.*)$/);
+        if (h) out.push(`<h3>${inline(h[1])}</h3>`);
+        else if (line) out.push(`<p>${inline(line)}</p>`);
+      }
+      if (inList) out.push("</ul>");
+      return out.join("");
+    }
+
+    async function summarize(text, card, ta, btn) {
+      btn.disabled = true;
+      btn.textContent = "Đang tóm tắt...";
+      try {
+        const res = await fetch("/api/summarize", {
+          method: "POST",
+          headers: authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ text }),
+        });
+        if (handleAuthFail(res)) return;
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || `Lỗi máy chủ (${res.status})`);
+
+        card.querySelector(".summary")?.remove();
+        const box = document.createElement("div");
+        box.className = "summary";
+        const head = document.createElement("div");
+        head.className = "summary-head";
+        const title = document.createElement("strong");
+        title.textContent = "Bản tóm tắt AI";
+        const copyBtn = document.createElement("button");
+        copyBtn.className = "btn-ghost btn-sm";
+        copyBtn.textContent = "Copy";
+        const hidden = document.createElement("textarea");
+        hidden.value = data.summary;
+        hidden.hidden = true;
+        copyBtn.onclick = () => copyText(data.summary, hidden, copyBtn);
+        head.append(title, copyBtn);
+        const body = document.createElement("div");
+        body.className = "summary-body";
+        body.innerHTML = miniMarkdown(data.summary);
+        box.append(head, body, hidden);
+        if (data.truncated) {
+          const note = document.createElement("div");
+          note.className = "summary-note";
+          note.textContent = "Văn bản quá dài nên chỉ phần đầu được dùng để tóm tắt.";
+          box.appendChild(note);
+        }
+        card.insertBefore(box, ta);
+        btn.textContent = "Tóm tắt lại";
+      } catch (err) {
+        alert(err.message);
+        btn.textContent = "Tóm tắt";
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
     async function renderResult(jobId, f) {
       const url = `/api/jobs/${jobId}/download/${encodeURIComponent(f)}`;
       const fname = f.split("/").pop();
@@ -429,6 +514,13 @@
           ta.readOnly = true;
           ta.value = text;
           copyBtn.onclick = () => copyText(text, ta, copyBtn);
+          if (SUMMARY_ON) {
+            const sumBtn = document.createElement("button");
+            sumBtn.className = "btn-ghost btn-sm";
+            sumBtn.textContent = "Tóm tắt";
+            sumBtn.onclick = () => summarize(text, card, ta, sumBtn);
+            head.appendChild(sumBtn);
+          }
           head.appendChild(copyBtn);
         }
       }
