@@ -175,7 +175,18 @@
     .tabs { display: flex; gap: 4px; padding: 8px 12px 0; border-bottom: 1px solid var(--border); background: #fafbfc; }
     .tabs button { background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 10px 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
     .tabs button.active { color: var(--primary); border-bottom-color: var(--primary); }
-    .player { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 16px; background: var(--primary-soft); border-bottom: 1px solid #dbe5ff; }
+    .player { display: flex; flex-direction: column; gap: 8px; padding: 10px 16px; background: var(--primary-soft); border-bottom: 1px solid #dbe5ff; }
+    .player-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn-icon { width: 34px; height: 34px; padding: 0; border-radius: 50%; background: #fff; border: 1px solid #dbe5ff; color: var(--primary); display: grid; place-items: center; flex-shrink: 0; }
+    .btn-icon:hover { background: #e8efff; }
+    .seek-wrap { flex: 1; min-width: 140px; display: flex; align-items: center; gap: 10px; }
+    .seek { flex: 1; -webkit-appearance: none; appearance: none; height: 6px; border-radius: 99px; background: linear-gradient(to right, var(--primary) var(--p, 0%), #c9d6f5 var(--p, 0%)); cursor: pointer; padding: 0; border: none; }
+    .seek::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: #fff; border: 2px solid var(--primary); box-shadow: 0 1px 3px rgba(0,0,0,.2); }
+    .seek::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: #fff; border: 2px solid var(--primary); }
+    .speakable .sen { cursor: pointer; border-radius: 4px; transition: background .15s; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+    .speakable .sen:hover { background: #eef3ff; }
+    .speakable .sen.reading { background: #fff3bf; box-shadow: 0 0 0 2px #fff3bf; }
+    .seek-pos { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; }
     .btn-play { display: inline-flex; align-items: center; gap: 8px; background: var(--primary); color: #fff; border-radius: 99px; padding: 7px 16px 7px 12px; font-size: 13.5px; }
     .btn-play:hover { background: var(--primary-hover); }
     .btn-play.playing { background: #fff; color: var(--primary); border-color: var(--primary); }
@@ -184,7 +195,6 @@
     .rate-group { display: inline-flex; background: #fff; border: 1px solid #dbe5ff; border-radius: 99px; padding: 2px; }
     .rate-group button { background: none; border: none; border-radius: 99px; padding: 4px 10px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
     .rate-group button.on { background: var(--primary); color: #fff; }
-    .player .hint { margin-left: auto; }
     .tabs button.busy::after { content: ""; display: inline-block; width: 10px; height: 10px; margin-left: 6px; vertical-align: -1px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
     .tabs button:hover:not(.active) { color: var(--text); }
@@ -704,10 +714,52 @@
       }
       return out.filter(c => /\p{L}/u.test(c));
     }
+    // Hiển thị Markdown + chia câu: mỗi câu bọc trong <span class="sen" data-i> để tô sáng / bấm nghe
+    function renderSpeakable(md) {
+      const out = [], chunks = [];
+      let depth = 0;
+      const setDepth = d => { while (depth < d) { out.push("<ul>"); depth++; } while (depth > d) { out.push("</ul>"); depth--; } };
+      const inline = t => escapeHtml(t).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+      const plain = t => t.replace(/\[\d{1,2}:\d{2}(:\d{2})?\]/g, "").replace(/\*\*|__|`/g, "").trim();
+      const sentences = (raw, tail) => {
+        const parts = raw.match(/[^.!?…;:]+[.!?…;:]*/g) || [raw];
+        const merged = [];
+        let buf = "";
+        for (const sen of parts) {
+          if ((plain(buf) + plain(sen)).length > 180 && buf) { merged.push(buf); buf = ""; }
+          buf += sen;
+        }
+        if (buf) merged.push(buf);
+        return merged.map(seg => {
+          const say = plain(seg) + (tail || "");
+          if (!/\p{L}/u.test(say)) return inline(seg);
+          const i = chunks.push(say.trim()) - 1;
+          return `<span class="sen" data-i="${i}">${inline(seg)}</span>`;
+        }).join("");
+      };
+      const body = md.replace(/^---\n[\s\S]*?\n---\n/, "");
+      for (const rawLine of body.split("\n")) {
+        const li = rawLine.match(/^(\s*)(?:[-*•]|\d+[.)])\s+(.*)$/);
+        if (li) {
+          setDepth(li[1].replace(/\t/g, "    ").length >= 2 ? 2 : 1);
+          out.push(`<li>${sentences(li[2])}</li>`);
+          continue;
+        }
+        const line = rawLine.trim();
+        if (!line) continue;
+        setDepth(0);
+        const h = line.match(/^#{1,6}\s+(.*)$/);
+        if (h) out.push(`<h3>${sentences(h[1], /[.!?…:]$/.test(h[1]) ? "" : ".")}</h3>`);
+        else if (/^>\s?/.test(line)) out.push(`<p class="hint">${sentences(line.replace(/^>\s?/, ""))}</p>`);
+        else out.push(`<p>${sentences(line)}</p>`);
+      }
+      setDepth(0);
+      return { html: out.join(""), chunks };
+    }
     function stopSpeech() {
       TTS.gen = (TTS.gen || 0) + 1;  // vô hiệu các câu đang xếp hàng
       if ("speechSynthesis" in window) speechSynthesis.cancel();
-      if (TTS.btn) { setPlayLabel(TTS.btn, false); TTS.btn = null; }
+      if (TTS.btn) { setPlayLabel(TTS.btn, false); TTS.btn = null; TTS.onIdx = null; TTS.onDone = null; }
     }
     const PLAY_IC = '<svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5Z"/></svg>';
     const STOP_IC = '<svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>';
@@ -724,34 +776,38 @@
       if (TTS.btn && TTS.chunks) playFrom(TTS.idx || 0);
     }
     function playFrom(start) {
-      const btn = TTS.btn, chunks = TTS.chunks, voice = TTS.voice;
+      const chunks = TTS.chunks, voice = TTS.voice;
+      start = Math.max(0, Math.min(start, chunks.length - 1));
       const gen = TTS.gen = (TTS.gen || 0) + 1;
       speechSynthesis.cancel();
+      TTS.idx = start;
+      if (TTS.onIdx) TTS.onIdx(start);
       const rate = parseFloat($("ttsRate").value) || 1;
       for (let i = start; i < chunks.length; i++) {
         const u = new SpeechSynthesisUtterance(chunks[i]);
         u.voice = voice; u.lang = voice.lang; u.rate = rate;
-        u.onstart = () => { if (TTS.gen === gen) TTS.idx = i; };
-        if (i === chunks.length - 1) u.onend = () => { if (TTS.gen === gen) stopSpeech(); };
+        u.onstart = () => { if (TTS.gen === gen) { TTS.idx = i; if (TTS.onIdx) TTS.onIdx(i); } };
+        if (i === chunks.length - 1) u.onend = () => { if (TTS.gen === gen) { const done = TTS.onDone; stopSpeech(); if (done) done(); } };
         u.onerror = e => { if (TTS.gen === gen && e.error !== "interrupted" && e.error !== "canceled") stopSpeech(); };
         speechSynthesis.speak(u);
       }
     }
-    function speak(md, btn) {
-      if (TTS.btn === btn) return stopSpeech();
+    // chunks: danh sách câu; start: câu bắt đầu; onIdx(i): báo câu đang đọc; onDone(): đọc hết bài
+    function speakChunks(chunks, btn, start, onIdx, onDone) {
       stopSpeech();
       const voice = viVoice();
-      if (!voice) return alert("Trình duyệt này chưa có giọng đọc tiếng Việt. Hãy dùng Microsoft Edge (Windows/Mac) hoặc Safari trên iPad/iPhone.");
-      const chunks = speechChunks(mdToSpeech(md));
-      if (!chunks.length) return;
-      Object.assign(TTS, { btn, md, chunks, voice, idx: 0 });
+      if (!voice) { alert("Trình duyệt này chưa có giọng đọc tiếng Việt. Hãy dùng Microsoft Edge (Windows/Mac) hoặc Safari trên iPad/iPhone."); return false; }
+      if (!chunks.length) return false;
+      Object.assign(TTS, { btn, chunks, voice, idx: start, onIdx, onDone });
       setPlayLabel(btn, true);
-      playFrom(0);
+      playFrom(start);
+      return true;
     }
 
     // Nhận biết văn bản tiếng Việt qua tỉ lệ chữ có dấu tiếng Việt
     function isVietnamese(text) {
-      const body = text.replace(/^---\n[\s\S]*?\n---\n/, "");
+      // Bỏ frontmatter, tiêu đề và dòng trích dẫn (do công cụ tự thêm bằng tiếng Việt)
+      const body = text.replace(/^---\n[\s\S]*?\n---\n/, "").split("\n").filter(l => !/^\s*(#|>)/.test(l)).join("\n");
       const letters = (body.match(/\p{L}/gu) || []).length;
       if (letters < 40) return true;
       const vi = (body.match(/[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/giu) || []).length;
@@ -792,13 +848,58 @@
       ta.value = text;
       panes.full = ta;
 
-      // Thanh nghe: nút Nghe nổi bật + chọn tốc độ ngay bên cạnh
+      // Thanh nghe: nút Nghe, lùi/tới từng câu, thanh kéo vị trí, tốc độ
       const player = document.createElement("div");
       player.className = "player";
       player.hidden = true;
+      const tts = { chunks: [], idx: 0, src: "", byKey: {} };
       const ttsBtn = document.createElement("button");
       ttsBtn.className = "btn-play";
-      ttsBtn.onclick = () => speak(state.content[state.tab] || "", ttsBtn);
+      const mkIcon = (svg, title) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn-icon"; b.title = title; b.setAttribute("aria-label", title); b.innerHTML = svg; return b; };
+      const prevBtn = mkIcon('<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM20 6.2v11.6a1 1 0 0 1-1.53.85L9.5 13a1.2 1.2 0 0 1 0-2l8.97-5.65A1 1 0 0 1 20 6.2Z"/></svg>', "Câu trước");
+      const nextBtn = mkIcon('<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM4 6.2v11.6a1 1 0 0 0 1.53.85L14.5 13a1.2 1.2 0 0 0 0-2L5.53 5.35A1 1 0 0 0 4 6.2Z"/></svg>', "Câu sau");
+      const seek = document.createElement("input");
+      seek.type = "range"; seek.min = "0"; seek.step = "1"; seek.value = "0"; seek.className = "seek";
+      seek.setAttribute("aria-label", "Vị trí đang nghe");
+      const pos = document.createElement("span");
+      pos.className = "seek-pos";
+      const showPos = i => {
+        tts.idx = i;
+        seek.value = String(i);
+        const pct = tts.chunks.length > 1 ? (i / (tts.chunks.length - 1)) * 100 : 0;
+        seek.style.setProperty("--p", pct + "%");
+        pos.textContent = tts.chunks.length ? `${i + 1}/${tts.chunks.length}` : "";
+        // Tô sáng câu đang đọc và cuộn tới nếu bị khuất
+        const pane = panes[state.tab];
+        if (!pane || !pane.classList.contains("speakable")) return;
+        pane.querySelectorAll(".sen.reading").forEach(el => el.classList.remove("reading"));
+        const el = pane.querySelector(`.sen[data-i="${i}"]`);
+        if (!el) return;
+        el.classList.add("reading");
+        if (playing()) {
+          const pr = pane.getBoundingClientRect(), er = el.getBoundingClientRect();
+          if (er.top < pr.top || er.bottom > pr.bottom) pane.scrollTop += er.top - pr.top - pr.height / 3;
+        }
+      };
+      const playing = () => TTS.btn === ttsBtn;
+      const start = i => speakChunks(tts.chunks, ttsBtn, i, showPos, () => showPos(0));
+      const goTo = i => {
+        i = Math.max(0, Math.min(i, tts.chunks.length - 1));
+        if (playing()) playFrom(i); else showPos(i);
+      };
+      ttsBtn.onclick = () => { if (playing()) stopSpeech(); else start(tts.idx); };
+      prevBtn.onclick = () => goTo(tts.idx - 1);
+      nextBtn.onclick = () => goTo(tts.idx + 1);
+      seek.oninput = () => showPos(+seek.value);
+      // Bấm vào một câu để nghe từ câu đó (bỏ qua khi đang bôi đen chữ)
+      card.addEventListener("click", e => {
+        const el = e.target.closest(".sen");
+        if (!el || !card.contains(el) || String(window.getSelection() || "").trim()) return;
+        const i = +el.dataset.i;
+        if (playing()) playFrom(i); else start(i);
+      });
+      seek.onchange = () => goTo(+seek.value);
+
       const rateGroup = document.createElement("div");
       rateGroup.className = "rate-group";
       rateGroup.title = "Tốc độ đọc";
@@ -811,16 +912,33 @@
         b.onclick = () => setRate(o.value);
         rateGroup.appendChild(b);
       });
+      const row1 = document.createElement("div");
+      row1.className = "player-row";
+      const seekWrap = document.createElement("div");
+      seekWrap.className = "seek-wrap";
+      seekWrap.append(seek, pos);
+      row1.append(ttsBtn, prevBtn, nextBtn, seekWrap);
+      const row2 = document.createElement("div");
+      row2.className = "player-row";
       const rateLbl = document.createElement("span");
       rateLbl.className = "hint";
-      rateLbl.style.marginLeft = "0";
       rateLbl.textContent = "Tốc độ";
-      player.append(ttsBtn, rateLbl, rateGroup);
+      row2.append(rateLbl, rateGroup);
+      player.append(row1, row2);
+
       const updateTts = () => {
         const ok = (state.tab === "sum" || state.tab === "tr") && !!state.content[state.tab];
         player.hidden = !ok;
-        if (ok && TTS.btn !== ttsBtn) { ttsBtn.dataset.label = state.tab === "sum" ? "Nghe tóm tắt" : "Nghe bản dịch"; setPlayLabel(ttsBtn, false); }
-        if (!ok && TTS.btn === ttsBtn) stopSpeech();
+        if (!ok) { if (playing()) stopSpeech(); return; }
+        const src = state.content[state.tab];
+        if (src !== tts.src) {  // nội dung khác (đổi tab / tóm tắt lại): tính lại danh sách câu
+          if (playing()) stopSpeech();
+          tts.src = src;
+          tts.chunks = tts.byKey[state.tab] || speechChunks(mdToSpeech(src));
+          seek.max = String(Math.max(0, tts.chunks.length - 1));
+          showPos(0);
+        }
+        if (!playing()) { ttsBtn.dataset.label = state.tab === "sum" ? "Nghe tóm tắt" : "Nghe bản dịch"; setPlayLabel(ttsBtn, false); }
       };
       const setTab = t => {
         if (TTS.btn === ttsBtn && t !== state.tab) stopSpeech();
@@ -845,21 +963,22 @@
         btn.className = "btn-ghost btn-sm";
         btn.textContent = btnLabel;
         addTab(key, tabLabel);
-        const pane = render ? document.createElement("div") : document.createElement("textarea");
-        if (render) pane.className = "summary-body"; else pane.readOnly = true;
+        const pane = document.createElement("div");
+        pane.className = "summary-body speakable";
         panes[key] = pane;
         const cacheKey = `${key}_${jobId}_${f}`;
         const show = data => {
           state.content[key] = data[field];
-          if (render) pane.innerHTML = render(data[field]); else pane.value = data[field];
+          const r = renderSpeakable(data[field]);
+          pane.innerHTML = r.html;
+          tts.byKey[key] = r.chunks;
           if (onDone) onDone(data);
           tabs.hidden = false;
           btn.textContent = btnAgain;
           updateTts();
         };
         const setMsg = msg => {
-          if (render) { pane.innerHTML = ""; const p = document.createElement("p"); p.className = "hint"; p.textContent = msg; pane.appendChild(p); }
-          else pane.value = msg;
+          pane.innerHTML = ""; const p = document.createElement("p"); p.className = "hint"; p.textContent = msg; pane.appendChild(p);
         };
         // auto: chạy nền, không chuyển tab; xong thì chuyển nếu shouldFocus() cho phép
         const run = async (auto = false, focus = true, shouldFocus = null) => {
@@ -901,14 +1020,14 @@
         const runSum = makeAiAction({
           key: "sum", tabLabel: "Tóm tắt AI", btnLabel: "Tóm tắt", btnAgain: "Tóm tắt lại",
           busyLabel: "Đang tóm tắt...", busyText: "Đang tóm tắt ý chính...",
-          endpoint: "/api/summarize", field: "summary", render: miniMarkdown, autoId: "autoSummary",
+          endpoint: "/api/summarize", field: "summary", autoId: "autoSummary",
           onDone: d => { note.textContent = d.truncated ? "Văn bản quá dài nên chỉ phần đầu được dùng để tóm tắt." : ""; },
         });
         if (!isVietnamese(text)) {
           const runTr = makeAiAction({
             key: "tr", tabLabel: "Bản dịch tiếng Việt", btnLabel: "Dịch", btnAgain: "Dịch lại",
             busyLabel: "Đang dịch...", busyText: "Đang dịch sang tiếng Việt... (văn bản dài có thể mất 1–2 phút)",
-            endpoint: "/api/translate", field: "translation", render: null, autoId: "autoTranslate",
+            endpoint: "/api/translate", field: "translation", autoId: "autoTranslate",
           });
           if (runTr) tasks.push(() => runTr(true, false, () => !state.userPicked && !state.content.sum && !runSum));
         }
