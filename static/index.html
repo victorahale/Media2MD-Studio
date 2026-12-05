@@ -63,6 +63,27 @@
     .dot.running { background: var(--primary); animation: pulse 1.2s infinite; }
     .dot.done { background: var(--success); }
     .dot.error { background: var(--danger); }
+    .dot.waiting { background: #f59e0b; animation: pulse 1.6s infinite; }
+    .jobs-btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .badge { background: var(--primary); color: #fff; border-radius: 99px; font-size: 11px; font-weight: 700; padding: 1px 7px; line-height: 16px; }
+    .drawer-backdrop { position: fixed; inset: 0; background: rgba(16,24,40,.28); z-index: 40; }
+    .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: 420px; max-width: 100vw; background: var(--card); z-index: 41; box-shadow: -8px 0 24px rgba(16,24,40,.12); display: flex; flex-direction: column; }
+    .drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--border); }
+    .drawer-head strong { font-size: 15.5px; }
+    .drawer-body { flex: 1; overflow-y: auto; }
+    .job-group { padding: 12px 18px 4px; font-size: 12px; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+    .job { display: flex; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--border); cursor: pointer; }
+    .job:hover { background: #f9fafb; }
+    .job.current { background: var(--primary-soft); }
+    .job .dot { margin-top: 6px; }
+    .job-main { flex: 1; min-width: 0; }
+    .job-title { font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .job-sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .job-bar { height: 4px; background: #eef0f3; border-radius: 99px; overflow: hidden; margin-top: 6px; }
+    .job-bar div { height: 100%; background: var(--primary); }
+    .job-act { display: flex; align-items: flex-start; gap: 4px; }
+    .job-act button { padding: 4px 8px; font-size: 12px; }
+    @media (max-width: 480px) { .jobs-btn span:not(.badge) { display: none; } }
     @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
     .empty-state { text-align: center; color: var(--muted); padding: 64px 20px; }
     .empty-state svg { color: #c4c9d2; margin-bottom: 10px; }
@@ -247,6 +268,10 @@
           <p>Chuyển video, audio, tài liệu thành văn bản và ý chính</p>
         </div>
         <div class="spacer"></div>
+        <button class="btn-ghost btn-sm jobs-btn" id="jobsBtn" type="button" onclick="openJobs()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+          <span>Tiến trình</span><span class="badge" id="jobsBadge" hidden>0</span>
+        </button>
         <button class="btn-ghost btn-sm" id="logoutBtn" hidden onclick="logout()">Đăng xuất</button>
       </div>
     </header>
@@ -383,6 +408,21 @@
     </div>
   </div>
 
+  <!-- ===== Ngăn kéo: Tiến trình & lịch sử (dùng chung cho mọi người) ===== -->
+  <div id="jobsBackdrop" class="drawer-backdrop" hidden onclick="closeJobs()"></div>
+  <aside id="jobsDrawer" class="drawer" hidden aria-label="Tiến trình">
+    <div class="drawer-head">
+      <div>
+        <strong>Tiến trình</strong>
+        <div class="hint" id="jobsSub">Mọi người dùng chung · chạy lần lượt từng video</div>
+      </div>
+      <button class="btn-icon" type="button" onclick="closeJobs()" aria-label="Đóng">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="drawer-body" id="jobsList"><div class="hint" style="padding:16px;">Đang tải...</div></div>
+  </aside>
+
   <script>
     const EYE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>';
     const EYE_OFF = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.9 4.24A9.1 9.1 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.16 3.19"/><path d="M6.6 6.6C3.9 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="m2 2 20 20"/></svg>';
@@ -431,6 +471,8 @@
       $("appScreen").hidden = false;
       $("logoutBtn").hidden = !requirePw;
       resumeJob();
+      refreshJobs();
+      scheduleJobs();
     }
     function showLogin(message) {
       $("appScreen").hidden = true;
@@ -610,7 +652,7 @@
     function replaceLastLog(msg) {
       const box = $("logBox");
       const lines = box.textContent.split("\n");
-      if (lines.length && /^Đang (chép lời|bóc băng):/.test(lines[lines.length - 1])) lines[lines.length - 1] = msg;
+      if (lines.length && /^Đang (chép lời|bóc băng):|^Đang chờ đến lượt/.test(lines[lines.length - 1])) lines[lines.length - 1] = msg;
       else lines.push(msg);
       box.textContent = lines.join("\n");
       box.scrollTop = box.scrollHeight;
@@ -991,7 +1033,7 @@
             const res = await fetch(endpoint, {
               method: "POST",
               headers: authHeaders({ "Content-Type": "application/json" }),
-              body: JSON.stringify({ text }),
+              body: JSON.stringify({ text, job_id: jobId, file: f, force: !auto && !!state.content[key] }),
             });
             if (handleAuthFail(res)) return;
             const data = await res.json().catch(() => ({}));
@@ -1138,6 +1180,16 @@
       if (ev.type === "job") {
         currentJobId = ev.job_id;
         saveJob(ev.job_id);
+      } else if (ev.type === "queued") {
+        setDot("waiting");
+        setStatus(ev.message);
+        replaceLastLog(ev.message);
+        $("cancelBtn").hidden = false;
+      } else if (ev.type === "started") {
+        setDot("running");
+        appendLog(ev.message);
+        setStatus(ev.message);
+        refreshJobs();
       } else if (ev.type === "log") {
         const m = /^\[(\d+)\/(\d+)\]/.exec(ev.message);
         if (m) { fileIdx = +m[1]; fileTotal = +m[2]; }
@@ -1161,6 +1213,7 @@
         currentJobId = ev.job_id;
         setRunning(false);
         setDot("done");
+        refreshJobs();
         if (ev.files && ev.files.length > 0) {
           setStatus(`Hoàn tất · ${ev.files.length} tệp`);
           await showFiles(ev.job_id, ev.files);
@@ -1181,6 +1234,110 @@
       }
     }
 
+    /* ---------- Tiến trình & lịch sử ---------- */
+    let jobsTimer = null;
+    function ago(ts) {
+      const d = Math.max(0, Date.now() / 1000 - ts);
+      if (d < 60) return "vừa xong";
+      if (d < 3600) return `${Math.floor(d / 60)} phút trước`;
+      if (d < 86400) return `${Math.floor(d / 3600)} giờ trước`;
+      return `${Math.floor(d / 86400)} ngày trước`;
+    }
+    function fmtDur(sec) {
+      sec = Math.max(0, Math.round(sec));
+      return sec < 60 ? `${sec} giây` : `${Math.floor(sec / 60)} phút ${sec % 60 ? (sec % 60) + " giây" : ""}`.trim();
+    }
+    function jobRow(j) {
+      const row = document.createElement("div");
+      row.className = "job" + (j.job_id === currentJobId ? " current" : "");
+      const dot = document.createElement("span");
+      dot.className = "dot " + ({ running: "running", queued: "waiting", done: "done", error: "error" }[j.status] || "");
+      const main = document.createElement("div");
+      main.className = "job-main";
+      const t = document.createElement("div");
+      t.className = "job-title";
+      t.textContent = j.title || j.job_id;
+      t.title = j.title || "";
+      const sub = document.createElement("div");
+      sub.className = "job-sub";
+      if (j.status === "running") sub.textContent = j.message || "Đang xử lý...";
+      else if (j.status === "queued") sub.textContent = `Đang chờ · vị trí thứ ${j.position || "?"}`;
+      else if (j.status === "done") sub.textContent = `Xong ${ago(j.finished_at)} · ${j.file_count} tệp` + (j.started_at ? ` · mất ${fmtDur(j.finished_at - j.started_at)}` : "");
+      else if (j.status === "cancelled") sub.textContent = `Đã huỷ · ${ago(j.finished_at || j.created_at)}`;
+      else sub.textContent = j.message || "Lỗi";
+      main.append(t, sub);
+      if (j.status === "running") {
+        const bar = document.createElement("div");
+        bar.className = "job-bar";
+        bar.innerHTML = `<div style="width:${Math.max(3, j.progress || 0)}%"></div>`;
+        main.appendChild(bar);
+      }
+      const act = document.createElement("div");
+      act.className = "job-act";
+      const mk = (label, cls, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn-ghost btn-sm " + cls; b.textContent = label; b.onclick = e => { e.stopPropagation(); fn(); }; act.appendChild(b); };
+      if (j.status === "running" || j.status === "queued") mk("Huỷ", "btn-danger", () => cancelJobById(j.job_id));
+      else mk("Xoá", "", () => deleteJob(j.job_id, j.title));
+      row.onclick = () => openJob(j.job_id);
+      row.append(dot, main, act);
+      return row;
+    }
+    async function refreshJobs() {
+      try {
+        const res = await fetch("/api/jobs", { headers: authHeaders() });
+        if (res.status === 401) return;
+        const data = await res.json();
+        const jobs = data.jobs || [];
+        const active = jobs.filter(j => j.status === "running" || j.status === "queued");
+        $("jobsBadge").hidden = !active.length;
+        $("jobsBadge").textContent = active.length;
+        $("jobsSub").textContent = `Mọi người dùng chung · chạy lần lượt · lưu ${data.retention_days} ngày`;
+        if ($("jobsDrawer").hidden) return;
+        const list = $("jobsList");
+        list.innerHTML = "";
+        const groups = [["Đang chạy & đang chờ", active], ["Lịch sử", jobs.filter(j => !active.includes(j))]];
+        for (const [name, arr] of groups) {
+          if (!arr.length) continue;
+          const g = document.createElement("div");
+          g.className = "job-group";
+          g.textContent = name;
+          list.appendChild(g);
+          arr.forEach(j => list.appendChild(jobRow(j)));
+        }
+        if (!jobs.length) list.innerHTML = '<div class="hint" style="padding:16px 18px;">Chưa có tiến trình nào.</div>';
+      } catch (_) {}
+    }
+    function scheduleJobs() {
+      clearTimeout(jobsTimer);
+      jobsTimer = setTimeout(async () => { await refreshJobs(); scheduleJobs(); }, $("jobsDrawer").hidden ? 20000 : 4000);
+    }
+    function openJobs() { $("jobsDrawer").hidden = false; $("jobsBackdrop").hidden = false; refreshJobs(); scheduleJobs(); }
+    function closeJobs() { $("jobsDrawer").hidden = true; $("jobsBackdrop").hidden = true; scheduleJobs(); }
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("jobsDrawer").hidden) closeJobs(); });
+    function openJob(id) {
+      stopSpeech();
+      if (streamCtrl) { const c = streamCtrl; streamCtrl = null; jobFinished = true; c.abort(); }
+      saveJob(id);
+      closeJobs();
+      jobFinished = false;
+      resumeJob();
+      if (window.innerWidth <= 900) $("mainPane").scrollIntoView({ behavior: "smooth" });
+    }
+    async function cancelJobById(id) {
+      if (!confirm("Huỷ tiến trình này?")) return;
+      try { const res = await fetch(`/api/jobs/${id}/cancel`, { method: "POST", headers: authHeaders() }); handleAuthFail(res); } catch (_) {}
+      refreshJobs();
+    }
+    async function deleteJob(id, title) {
+      if (!confirm(`Xoá "${title || id}" khỏi lịch sử? Kết quả và bản tóm tắt sẽ bị xoá vĩnh viễn.`)) return;
+      try {
+        const res = await fetch(`/api/jobs/${id}`, { method: "DELETE", headers: authHeaders() });
+        if (handleAuthFail(res)) return;
+        if (!res.ok) { const d = await res.json().catch(() => ({})); alert(d.detail || "Không xoá được."); }
+      } catch (_) {}
+      if (id === currentJobId) { saveJob(""); resetResultArea("Chưa có tiến trình nào."); showEmpty(); setStatus("Sẵn sàng"); }
+      refreshJobs();
+    }
+
     async function cancelJob() {
       if (!currentJobId) return;
       if (!confirm("Huỷ tiến trình đang chạy?")) return;
@@ -1194,17 +1351,21 @@
     }
 
     // Tải lại trang: lấy lại tiến trình gần nhất (đang chạy hoặc đã xong)
+    let resumeToken = 0;
     async function resumeJob() {
       if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
       const id = loadJob();
       if (!id) return;
+      const token = ++resumeToken;  // lần khôi phục mới nhất mới được cập nhật giao diện
       let since = 0;
       resetResultArea("Đang khôi phục tiến trình gần nhất...");
       currentJobId = id;
       setStatus("Đang khôi phục...");
       const poll = async () => {
+        if (token !== resumeToken) return;
         try {
           const res = await fetch(`/api/jobs/${id}/events?since=${since}`, { headers: authHeaders() });
+          if (token !== resumeToken) return;
           if (handleAuthFail(res)) return;
           if (res.status === 404) {
             saveJob("");
@@ -1215,14 +1376,15 @@
           }
           const data = await res.json();
           if (since === 0 && data.events.length) $("logBox").textContent = "Chưa có tiến trình nào.";
-          for (const ev of data.events) await handleEvent(ev);
+          for (const ev of data.events) { if (token !== resumeToken) return; await handleEvent(ev); }
           since = data.next;
-          if (data.status === "running") {
+          if (data.status === "running" || data.status === "queued") {
             setRunning(true);
+            setDot(data.status === "queued" ? "waiting" : "running");
             pollTimer = setTimeout(poll, 2000);
           }
         } catch (_) {
-          pollTimer = setTimeout(poll, 4000);
+          if (token === resumeToken) pollTimer = setTimeout(poll, 4000);
         }
       };
       poll();
@@ -1240,6 +1402,7 @@
         return alert("Hãy chọn tệp hoặc dán link trước khi chuyển đổi.");
       }
       if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+      resumeToken++;
       const fd = new FormData();
       pickedFiles.forEach(f => fd.append("files", f));
       fd.append("urls", $("urlList").value);

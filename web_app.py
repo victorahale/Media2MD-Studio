@@ -33,8 +33,10 @@ import converter_core as cc
 
 APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
-JOBS_ROOT = Path(tempfile.gettempdir()) / "media2md_web_jobs"
+# Thư mục lưu tiến trình & kết quả (gắn volume Docker để không mất khi khởi động lại)
+JOBS_ROOT = Path(os.environ.get("JOBS_DIR", "").strip() or (Path(tempfile.gettempdir()) / "media2md_web_jobs"))
 JOBS_ROOT.mkdir(parents=True, exist_ok=True)
+RETENTION_DAYS = float(os.environ.get("RETENTION_DAYS", "7"))
 
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "200"))
@@ -66,15 +68,53 @@ class WebJob:
     job_id: str
     work_dir: Path
     out_dir: Path
-    status: str = "queued"
+    status: str = "queued"  # queued | running | done | error | cancelled
+    title: str = ""
+    sources: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
+    started_at: float = 0.0
+    finished_at: float = 0.0
+    progress: int = 0
+    message: str = ""
     events: list[dict[str, Any]] = field(default_factory=list)
     cancel: threading.Event = field(default_factory=threading.Event)
+    listeners: list[queue.Queue] = field(default_factory=list)
+    run: Any = None  # hàm thực thi (chỉ có khi tiến trình đang chờ / chạy trong phiên này)
+
+    def meta(self) -> dict[str, Any]:
+        return {
+            "job_id": self.job_id, "status": self.status, "title": self.title, "sources": self.sources,
+            "files": self.files, "created_at": self.created_at, "started_at": self.started_at,
+            "finished_at": self.finished_at, "progress": self.progress, "message": self.message,
+        }
+
+    def save(self) -> None:
+        try:
+            tmp = self.work_dir / "job.json.tmp"
+            tmp.write_text(json.dumps(self.meta(), ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self.work_dir / "job.json")
+        except Exception:
+            pass
+
+    def emit(self, payload: dict[str, Any]) -> None:
+        """Ghi sự kiện: lưu bộ nhớ + đĩa, đẩy tới mọi trình duyệt đang theo dõi."""
+        with JOBS_LOCK:
+            self.events.append(payload)
+            listeners = list(self.listeners)
+        try:
+            with (self.work_dir / "events.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+        for q in listeners:
+            q.put(payload)
 
 
 JOBS: dict[str, WebJob] = {}
 JOBS_LOCK = threading.Lock()
+JOB_QUEUE: "queue.Queue[str]" = queue.Queue()
+WAITING: list[str] = []  # thứ tự các tiến trình đang chờ
 
 
 def _verify_password(provided: str | None) -> None:
@@ -85,14 +125,73 @@ def _verify_password(provided: str | None) -> None:
         raise HTTPException(status_code=401, detail="Sai hoặc thiếu mật khẩu truy cập. Vui lòng nhập đúng mật khẩu ở đầu trang.")
 
 
-def _cleanup_old_jobs(max_age_sec: int = 3600 * 3) -> None:
-    now = time.time()
+def _cleanup_old_jobs() -> None:
+    """Xoá tiến trình đã kết thúc quá RETENTION_DAYS ngày."""
+    if RETENTION_DAYS <= 0:
+        return
+    limit = time.time() - RETENTION_DAYS * 86400
     with JOBS_LOCK:
-        stale = [jid for jid, j in JOBS.items() if now - j.created_at > max_age_sec and j.status in ("done", "error", "cancelled")]
+        stale = [jid for jid, j in JOBS.items() if j.status in ("done", "error", "cancelled") and (j.finished_at or j.created_at) < limit]
         for jid in stale:
             job = JOBS.pop(jid, None)
             if job:
                 shutil.rmtree(job.work_dir, ignore_errors=True)
+
+
+def _load_jobs_from_disk() -> None:
+    """Khi máy chủ khởi động: nạp lại lịch sử; tiến trình dở dang được đánh dấu bị gián đoạn."""
+    for jf in sorted(JOBS_ROOT.glob("*/job.json")):
+        try:
+            m = json.loads(jf.read_text(encoding="utf-8"))
+            work_dir = jf.parent
+            job = WebJob(job_id=m["job_id"], work_dir=work_dir, out_dir=work_dir / "outputs")
+            for k in ("status", "title", "sources", "files", "created_at", "started_at", "finished_at", "progress", "message"):
+                if k in m:
+                    setattr(job, k, m[k])
+            ev_file = work_dir / "events.jsonl"
+            if ev_file.exists():
+                job.events = [json.loads(line) for line in ev_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+            if job.status in ("queued", "running"):
+                job.status = "error"
+                job.message = "Bị gián đoạn do máy chủ khởi động lại. Hãy chạy lại."
+                job.finished_at = time.time()
+                job.events.append({"type": "error", "message": job.message})
+                job.save()
+            JOBS[job.job_id] = job
+        except Exception:
+            continue
+    _cleanup_old_jobs()
+
+
+def _broadcast_positions() -> None:
+    with JOBS_LOCK:
+        waiting = [JOBS[j] for j in WAITING if j in JOBS]
+    for pos, job in enumerate(waiting, 1):
+        job.message = f"Đang chờ đến lượt · vị trí thứ {pos}"
+        job.emit({"type": "queued", "position": pos, "message": job.message})
+
+
+def _queue_worker() -> None:
+    """Chạy lần lượt từng tiến trình để không giành CPU của nhau."""
+    while True:
+        job_id = JOB_QUEUE.get()
+        with JOBS_LOCK:
+            if job_id in WAITING:
+                WAITING.remove(job_id)
+            job = JOBS.get(job_id)
+        _broadcast_positions()
+        if not job or job.status != "queued" or not job.run:
+            continue
+        try:
+            job.run()
+        except Exception:
+            pass
+        finally:
+            job.run = None
+
+
+_load_jobs_from_disk()
+threading.Thread(target=_queue_worker, daemon=True).start()
 
 
 async def _save_upload_streaming(uf: UploadFile, dest: Path, max_bytes: int) -> None:
@@ -120,6 +219,39 @@ class ScanChannelRequest(BaseModel):
 
 class SummarizeRequest(BaseModel):
     text: str
+    job_id: str = ""
+    file: str = ""
+    force: bool = False
+
+
+def _ai_cache_path(job_id: str, file: str, kind: str) -> Path | None:
+    """Lưu bản tóm tắt / bản dịch cạnh kết quả để ai mở lại cũng xem được ngay."""
+    if not job_id or not file:
+        return None
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+    if not job:
+        return None
+    import hashlib
+    d = job.work_dir / "ai"
+    d.mkdir(exist_ok=True)
+    return d / f"{hashlib.sha1(file.encode('utf-8')).hexdigest()[:16]}_{kind}.json"
+
+
+def _ai_cached(req: "SummarizeRequest", kind: str, compute) -> dict[str, Any]:
+    path = _ai_cache_path(req.job_id, req.file, kind)
+    if path and path.exists() and not req.force:
+        try:
+            return {**json.loads(path.read_text(encoding="utf-8")), "cached": True}
+        except Exception:
+            pass
+    result = compute()
+    if path:
+        try:
+            path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+    return result
 
 
 TRANSLATE_PROMPT = (
@@ -208,9 +340,11 @@ def summarize(
 ) -> dict[str, Any]:
     _verify_password(x_app_password)
     text = _require_ai(req.text)
-    truncated = len(text) > SUMMARY_MAX_CHARS
-    summary = _call_llm(SUMMARY_PROMPT, text[:SUMMARY_MAX_CHARS])
-    return {"summary": summary, "truncated": truncated}
+
+    def compute() -> dict[str, Any]:
+        return {"summary": _call_llm(SUMMARY_PROMPT, text[:SUMMARY_MAX_CHARS]), "truncated": len(text) > SUMMARY_MAX_CHARS}
+
+    return _ai_cached(req, "summary", compute)
 
 
 @app.post("/api/translate")
@@ -221,12 +355,14 @@ def translate(
     """Dịch toàn văn sang tiếng Việt (chia nhỏ văn bản dài, giữ nguyên frontmatter)."""
     _verify_password(x_app_password)
     text = _require_ai(req.text)
-    front, body = _split_frontmatter(text)
-    parts = [_call_llm(TRANSLATE_PROMPT, chunk) for chunk in _chunk_text(body.strip(), TRANSLATE_CHUNK_CHARS)]
-    translated = "\n\n".join(parts)
-    if front:
-        translated = front + "\n" + translated
-    return {"translation": translated}
+
+    def compute() -> dict[str, Any]:
+        front, body = _split_frontmatter(text)
+        parts = [_call_llm(TRANSLATE_PROMPT, chunk) for chunk in _chunk_text(body.strip(), TRANSLATE_CHUNK_CHARS)]
+        translated = "\n\n".join(parts)
+        return {"translation": (front + "\n" + translated) if front else translated}
+
+    return _ai_cached(req, "translation", compute)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -317,9 +453,9 @@ async def convert_stream(
         shutil.rmtree(work_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail="Hãy tải lên ít nhất 1 tệp hoặc dán ít nhất 1 đường dẫn hợp lệ.")
 
-    job = WebJob(job_id=job_id, work_dir=work_dir, out_dir=out_dir, status="running")
-    with JOBS_LOCK:
-        JOBS[job_id] = job
+    sources = [Path(x).name if isinstance(x, Path) else str(x) for x in inputs]
+    title = sources[0] + (f" (+{len(sources) - 1})" if len(sources) > 1 else "")
+    job = WebJob(job_id=job_id, work_dir=work_dir, out_dir=out_dir, status="queued", title=title, sources=sources)
 
     opts = cc.ConvertOptions(
         output_format=output_format if output_format in ("md", "txt", "both") else "both",
@@ -333,72 +469,92 @@ async def convert_stream(
         cancel_check=job.cancel.is_set,
     )
     effective_limit = min(max(1, max_items), MAX_URLS_PER_JOB) if max_items > 0 else MAX_URLS_PER_JOB
-
-    ev_q: queue.Queue[dict[str, Any] | None] = queue.Queue()
-
-    def _emit(payload: dict[str, Any]) -> None:
-        with JOBS_LOCK:
-            job.events.append(payload)
-        ev_q.put(payload)
+    model_label = {"large-v3-turbo-fast": "Chuẩn · turbo, beam 1", "large-v3-turbo": "Kỹ · turbo, beam 5", "small": "Nháp · small, beam 1"}.get(whisper_model, whisper_model)
 
     def _list_outputs() -> list[str]:
         return sorted([str(p.relative_to(out_dir)).replace("\\", "/") for p in out_dir.rglob("*") if p.is_file()])
 
-    def _worker() -> None:
+    def _finish(status: str, payload: dict[str, Any]) -> None:
+        job.files = _list_outputs()
+        if job.files and all(cc.is_url(x) for x in sources):
+            # Link video: lấy tên video thật làm tiêu đề
+            names = [Path(f).stem for f in job.files if f.endswith((".md", ".txt"))]
+            uniq = list(dict.fromkeys(names))
+            if uniq:
+                job.title = uniq[0] + (f" (+{len(uniq) - 1})" if len(uniq) > 1 else "")
+        job.status = status
+        job.finished_at = time.time()
+        job.message = payload.get("message", "")
+        if status == "done":
+            job.progress = 100
+        job.save()
+        job.emit({**payload, "job_id": job_id, "files": job.files})
+
+    def _run() -> None:
+        job.status = "running"
+        job.started_at = time.time()
+        job.message = "Đang xử lý..."
+        job.save()
+        job.emit({"type": "started", "message": "Đến lượt — bắt đầu xử lý."})
+        file_idx, file_total = [1], [max(1, len(inputs))]
         try:
-            _emit({"type": "job", "job_id": job_id})
-            model_label = {"large-v3-turbo-fast": "Chuẩn · turbo, beam 1", "large-v3-turbo": "Kỹ · turbo, beam 5", "small": "Nháp · small, beam 1"}.get(whisper_model, whisper_model)
-            _emit({"type": "log", "message": f"Đã nhận {len(inputs)} nguồn đầu vào (Chất lượng: {model_label})."})
+            job.emit({"type": "log", "message": f"Đã nhận {len(inputs)} nguồn đầu vào (Chất lượng: {model_label})."})
 
             def _on_status(msg: str) -> None:
-                _emit({"type": "log", "message": msg})
+                import re as _re
+                m = _re.match(r"^\[(\d+)/(\d+)\]", msg)
+                if m:
+                    file_idx[0], file_total[0] = int(m.group(1)), int(m.group(2))
+                pm = _re.match(r"^Đang chép lời: (\d+)%", msg)
+                if pm:
+                    job.progress = int(((file_idx[0] - 1) + int(pm.group(1)) / 100) / file_total[0] * 100)
+                job.message = msg
+                job.emit({"type": "log", "message": msg})
 
             def _on_progress(idx: int, total: int, res: cc.ConvertResult) -> None:
                 status = "BỎ QUA" if res.skipped else (f"LỖI: {res.error}" if res.error else f"XONG ({res.elapsed_sec:.1f}s)")
-                _emit({
+                job.progress = int(idx / max(1, total) * 100)
+                job.emit({
                     "type": "progress",
                     "completed": idx,
                     "total": total,
                     "message": f"[{idx}/{total}] [{res.category.upper()}] {res.display_name} -> {status}",
                 })
 
-            cc.convert_batch(
-                inputs,
-                out_dir,
-                opts,
-                on_progress=_on_progress,
-                max_items=effective_limit,
-                on_status=_on_status,
-            )
-            out_files = _list_outputs()
-            with JOBS_LOCK:
-                job.files = out_files
-                job.status = "done"
-            _emit({"type": "done", "job_id": job_id, "files": out_files, "message": f"Hoàn tất! Đã tạo {len(out_files)} tệp kết quả."})
+            cc.convert_batch(inputs, out_dir, opts, on_progress=_on_progress, max_items=effective_limit, on_status=_on_status)
+            n = len(_list_outputs())
+            _finish("done", {"type": "done", "message": f"Hoàn tất! Đã tạo {n} tệp kết quả."})
         except cc.JobCancelled:
-            out_files = _list_outputs()
-            with JOBS_LOCK:
-                job.files = out_files
-                job.status = "cancelled"
-            _emit({"type": "cancelled", "job_id": job_id, "files": out_files, "message": f"Đã huỷ tiến trình. Giữ lại {len(out_files)} tệp đã xong."})
+            n = len(_list_outputs())
+            _finish("cancelled", {"type": "cancelled", "message": f"Đã huỷ tiến trình. Giữ lại {n} tệp đã xong."})
         except Exception as exc:
-            with JOBS_LOCK:
-                job.status = "error"
-            _emit({"type": "error", "message": f"LỖI HỆ THỐNG: {cc.friendly_error_message(exc)}"})
-        finally:
-            ev_q.put(None)
+            _finish("error", {"type": "error", "message": f"LỖI HỆ THỐNG: {cc.friendly_error_message(exc)}"})
 
-    threading.Thread(target=_worker, daemon=True).start()
+    job.run = _run
+    ev_q: "queue.Queue[dict[str, Any]]" = queue.Queue()
+    with JOBS_LOCK:
+        JOBS[job_id] = job
+        job.listeners.append(ev_q)
+        WAITING.append(job_id)
+    job.save()
+    job.emit({"type": "job", "job_id": job_id})
+    JOB_QUEUE.put(job_id)
+    _broadcast_positions()
 
     def _event_generator():
-        while True:
-            try:
-                item = ev_q.get(timeout=15)
-                if item is None:
-                    break
-                yield (json.dumps(item, ensure_ascii=False) + "\n").encode("utf-8")
-            except queue.Empty:
-                yield (json.dumps({"type": "ping"}) + "\n").encode("utf-8")
+        try:
+            while True:
+                try:
+                    item = ev_q.get(timeout=15)
+                    yield (json.dumps(item, ensure_ascii=False) + "\n").encode("utf-8")
+                    if item.get("type") in ("done", "error", "cancelled"):
+                        break
+                except queue.Empty:
+                    yield (json.dumps({"type": "ping"}) + "\n").encode("utf-8")
+        finally:
+            with JOBS_LOCK:
+                if ev_q in job.listeners:
+                    job.listeners.remove(ev_q)
 
     return StreamingResponse(
         _event_generator(),
@@ -407,20 +563,43 @@ async def convert_stream(
     )
 
 
+@app.get("/api/jobs")
+def list_jobs(
+    limit: int = 50,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Danh sách tiến trình: đang chạy, đang chờ và lịch sử gần đây."""
+    _verify_password(x_app_password)
+    _cleanup_old_jobs()
+    order = {"running": 0, "queued": 1}
+    with JOBS_LOCK:
+        jobs = list(JOBS.values())
+        waiting = list(WAITING)
+    jobs.sort(key=lambda j: (order.get(j.status, 2), waiting.index(j.job_id) if j.job_id in waiting else 0, -j.created_at))
+    items = []
+    for j in jobs[: max(1, min(limit, 200))]:
+        m = j.meta()
+        m.pop("sources", None)
+        m["file_count"] = len(j.files)
+        m["position"] = waiting.index(j.job_id) + 1 if j.job_id in waiting else 0
+        items.append(m)
+    return {"jobs": items, "retention_days": RETENTION_DAYS}
+
+
 @app.get("/api/jobs/{job_id}/events")
 def job_events(
     job_id: str,
     since: int = 0,
     x_app_password: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    """Lấy lại tiến độ của một tiến trình (dùng khi tải lại trang)."""
+    """Lấy lại tiến độ của một tiến trình (dùng khi tải lại trang / mở từ lịch sử)."""
     _verify_password(x_app_password)
     with JOBS_LOCK:
         job = JOBS.get(job_id)
         if not job:
             raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình (có thể đã hết hạn).")
         events = job.events[max(0, since):]
-        return {"status": job.status, "events": events, "next": since + len(events)}
+        return {"status": job.status, "title": job.title, "events": events, "next": since + len(events)}
 
 
 @app.post("/api/jobs/{job_id}/cancel")
@@ -433,9 +612,39 @@ def cancel_job(
         job = JOBS.get(job_id)
         if not job:
             raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình.")
-        if job.status == "running":
+        status = job.status
+        if status == "running":
             job.cancel.set()
-        return {"status": job.status}
+        elif status == "queued" and job_id in WAITING:
+            WAITING.remove(job_id)
+    if status == "queued":
+        # Chưa chạy: huỷ ngay, máy chủ sẽ bỏ qua khi tới lượt
+        job.status = "cancelled"
+        job.finished_at = time.time()
+        job.message = "Đã huỷ khi đang chờ."
+        job.run = None
+        job.save()
+        job.emit({"type": "cancelled", "job_id": job_id, "files": [], "message": job.message})
+        _broadcast_positions()
+    return {"status": job.status}
+
+
+@app.delete("/api/jobs/{job_id}")
+def delete_job(
+    job_id: str,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Xoá một tiến trình đã kết thúc khỏi lịch sử (kèm toàn bộ tệp)."""
+    _verify_password(x_app_password)
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình.")
+        if job.status in ("queued", "running"):
+            raise HTTPException(status_code=400, detail="Hãy huỷ tiến trình trước khi xoá.")
+        JOBS.pop(job_id, None)
+    shutil.rmtree(job.work_dir, ignore_errors=True)
+    return {"deleted": job_id}
 
 
 @app.get("/api/jobs/{job_id}/download/{file_path:path}")
