@@ -1067,6 +1067,7 @@ def _transcribe_media(
         raw_segments: list[tuple[float, str]] = []
         fallback_text = ""
         used_engine = options.whisper_model
+        detected_lang = None
         try:
             import mlx_whisper
 
@@ -1100,7 +1101,8 @@ def _transcribe_media(
                 fw_kwargs["language"] = options.language
             if options.initial_prompt:
                 fw_kwargs["initial_prompt"] = options.initial_prompt
-            segs, _ = model.transcribe(str(wav_path), **fw_kwargs)
+            segs, fw_info = model.transcribe(str(wav_path), **fw_kwargs)
+            detected_lang = getattr(fw_info, "language", None)
             raw_segments = []
             t_start = time.time()
             last_report = 0.0
@@ -1122,7 +1124,7 @@ def _transcribe_media(
 
     clean_segments = [(s, t) for s, t in raw_segments if t and not any(p.match(t) for p in HALLUCINATION_PATTERNS)]
     body = _format_segments_markdown(clean_segments, options.include_timestamps) if clean_segments else f"## Nội dung chuyển đổi\n\n{fallback_text}"
-    return body, {"duration": format_timestamp(duration) if duration > 0 else "N/A", "model": used_engine, "language": options.language}
+    return body, {"duration": format_timestamp(duration) if duration > 0 else "N/A", "model": used_engine, "language": detected_lang if options.language == "auto" and detected_lang else options.language}
 
 
 def _fetch_youtube_captions(video_id: str, language: str) -> tuple[list[tuple[float, str]], str] | None:

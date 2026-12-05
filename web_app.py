@@ -122,24 +122,22 @@ class SummarizeRequest(BaseModel):
     text: str
 
 
-@app.post("/api/summarize")
-def summarize(
-    req: SummarizeRequest,
-    x_app_password: str | None = Header(default=None),
-) -> dict[str, Any]:
-    _verify_password(x_app_password)
-    if not SUMMARY_ENABLED:
-        raise HTTPException(status_code=400, detail="Chưa cấu hình AI tóm tắt (SUMMARY_API_BASE, SUMMARY_API_KEY, SUMMARY_MODEL).")
-    text = (req.text or "").strip()
-    if not text:
-        raise HTTPException(status_code=400, detail="Không có nội dung để tóm tắt.")
-    truncated = len(text) > SUMMARY_MAX_CHARS
-    text = text[:SUMMARY_MAX_CHARS]
+TRANSLATE_PROMPT = (
+    "Bạn là biên dịch viên chuyên nghiệp. Dịch toàn bộ văn bản người dùng gửi sang tiếng Việt tự nhiên, dễ đọc. "
+    "Văn bản có thể là bản ghi lời nói nên có lỗi nhận dạng giọng nói: hãy dịch theo ý đúng nhất. "
+    "Giữ nguyên định dạng Markdown (tiêu đề, danh sách, xuống dòng, mốc thời gian dạng [00:00:00] nếu có). "
+    "Giữ nguyên tên riêng, tên thương hiệu, thuật ngữ kỹ thuật phổ biến. "
+    "Chỉ trả về bản dịch, không thêm lời giải thích hay bình luận."
+)
+TRANSLATE_CHUNK_CHARS = 12000
+
+
+def _call_llm(system_prompt: str, user_text: str, timeout: int = 180) -> str:
     payload = json.dumps({
         "model": SUMMARY_MODEL,
         "messages": [
-            {"role": "system", "content": SUMMARY_PROMPT},
-            {"role": "user", "content": text},
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_text},
         ],
         "temperature": 0.3,
     }).encode("utf-8")
@@ -150,17 +148,85 @@ def summarize(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=180) as resp:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        summary = (data["choices"][0]["message"]["content"] or "").strip()
+        out = (data["choices"][0]["message"]["content"] or "").strip()
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="ignore")[:300]
         raise HTTPException(status_code=502, detail=f"Dịch vụ AI báo lỗi {exc.code}: {body}")
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Không gọi được dịch vụ AI: {exc}")
-    if not summary:
+    if not out:
         raise HTTPException(status_code=502, detail="Dịch vụ AI không trả về nội dung.")
+    return out
+
+
+def _require_ai(text: str) -> str:
+    if not SUMMARY_ENABLED:
+        raise HTTPException(status_code=400, detail="Chưa cấu hình AI (SUMMARY_API_BASE, SUMMARY_API_KEY, SUMMARY_MODEL).")
+    text = (text or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Không có nội dung để xử lý.")
+    return text
+
+
+def _split_frontmatter(text: str) -> tuple[str, str]:
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end != -1:
+            nl = text.find("\n", end + 4)
+            cut = len(text) if nl == -1 else nl + 1
+            return text[:cut], text[cut:]
+    return "", text
+
+
+def _chunk_text(text: str, limit: int) -> list[str]:
+    chunks: list[str] = []
+    buf = ""
+    for para in text.split("\n"):
+        while len(para) > limit:  # đoạn quá dài: cắt cứng
+            if buf:
+                chunks.append(buf)
+                buf = ""
+            chunks.append(para[:limit])
+            para = para[limit:]
+        if len(buf) + len(para) + 1 > limit and buf:
+            chunks.append(buf)
+            buf = ""
+        buf = f"{buf}\n{para}" if buf else para
+    if buf.strip():
+        chunks.append(buf)
+    return chunks
+
+
+@app.post("/api/summarize")
+def summarize(
+    req: SummarizeRequest,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _verify_password(x_app_password)
+    text = _require_ai(req.text)
+    truncated = len(text) > SUMMARY_MAX_CHARS
+    summary = _call_llm(SUMMARY_PROMPT, text[:SUMMARY_MAX_CHARS])
     return {"summary": summary, "truncated": truncated}
+
+
+@app.post("/api/translate")
+def translate(
+    req: SummarizeRequest,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Dịch toàn văn sang tiếng Việt (chia nhỏ văn bản dài, giữ nguyên frontmatter)."""
+    _verify_password(x_app_password)
+    text = _require_ai(req.text)
+    front, body = _split_frontmatter(text)
+    parts = [_call_llm(TRANSLATE_PROMPT, chunk) for chunk in _chunk_text(body.strip(), TRANSLATE_CHUNK_CHARS)]
+    translated = "\n\n".join(parts)
+    if front:
+        translated = front + "\n" + translated
+    return {"translation": translated}
 
 
 @app.get("/", response_class=HTMLResponse)
