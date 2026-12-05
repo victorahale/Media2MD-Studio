@@ -261,6 +261,13 @@
     .orig-view .seg:hover { background: #eef3ff; }
     .orig-view .seg.reading { background: #fff3bf; box-shadow: 0 0 0 2px #fff3bf; }
     .result.active-card { border-color: #c7d7fe; }
+    .dd { position: relative; }
+    .dd-menu { position: absolute; right: 0; top: calc(100% + 6px); min-width: 250px; background: #fff; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 28px rgba(16,24,40,.14); padding: 6px; z-index: 20; }
+    .dd-item { display: block; padding: 8px 10px; border-radius: 6px; font-size: 13.5px; color: var(--text); text-decoration: none; white-space: nowrap; }
+    .dd-item:hover { background: var(--primary-soft); }
+    .dd-item.disabled { color: var(--muted); cursor: default; }
+    .dd-item.disabled:hover { background: none; }
+    .dd-empty { padding: 8px 10px; font-size: 12.5px; color: var(--muted); max-width: 260px; white-space: normal; }
     .toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 20px); background: #101828; color: #fff; padding: 10px 18px; border-radius: 10px; font-size: 14px; box-shadow: 0 8px 24px rgba(16,24,40,.25); opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; z-index: 60; }
     .toast.show { opacity: 1; transform: translate(-50%, 0); }
     .rate-btn { flex-shrink: 0; min-width: 48px; padding: 5px 8px; border-radius: 99px; border: 1px solid #dbe5ff; background: #fff; color: var(--primary); font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -1414,8 +1421,13 @@
         a.audio.play().catch(() => {});
       };
       const aiFallback = i => {
-        const limit = /429|quota|exhausted|rate/i.test(aiCur().err || "");
-        toast(limit ? "Giọng AI tạm hết lượt — đọc tạm bằng giọng máy" : "Chưa tạo được giọng AI — đọc tạm bằng giọng máy", 5000);
+        const e = aiCur().err || "";
+        const daily = /trong ngày|theo ngày/i.test(e);
+        const limit = /429|quota|exhausted|rate|giới hạn/i.test(e);
+        toast(daily ? "Giọng AI đã hết lượt hôm nay — đọc bằng giọng máy (mai sẽ tự dùng lại giọng AI)"
+          : limit ? "Giọng AI đang quá giới hạn mỗi phút — đọc tạm bằng giọng máy, lát nữa bấm lại"
+          : "Chưa tạo được giọng AI — đọc tạm bằng giọng máy", 6000);
+        if (e) appendLog("Giọng AI: " + e);
         start(i);
       };
       const aiPrepare = tab => {
@@ -1463,7 +1475,7 @@
       const aiWant = i => {
         const a = aiCur();
         if (a.state === "ready") return aiPlayAt(i);
-        if (a.state === "error") { aiPrepare(state.tab); return aiFallback(i); }
+        if (a.state === "error") { if (!/trong ngày|theo ngày/i.test(a.err)) aiPrepare(state.tab); return aiFallback(i); }
         a.pending = i;
         showPos(i);
         aiPrepare(state.tab);
@@ -1788,6 +1800,41 @@
           copyText(val, helper, copyBtn);
         };
         head.appendChild(copyBtn);
+      }
+      // Tải âm thanh MP3: giọng gốc / giọng AI của tóm tắt, bản dịch, toàn văn (nếu đã có)
+      if (text) {
+        const mp3Wrap = document.createElement("div");
+        mp3Wrap.className = "dd";
+        const mp3Btn = document.createElement("button");
+        mp3Btn.className = "btn-ghost btn-sm";
+        mp3Btn.textContent = "Tải MP3 ▾";
+        const menu = document.createElement("div");
+        menu.className = "dd-menu";
+        menu.hidden = true;
+        const base = fname.replace(/\.(md|txt)$/i, "");
+        const mp3Url = (src, suffix) => src + (src.includes("?") ? "&" : "?") + "fmt=mp3&dl=" + encodeURIComponent(`${base} - ${suffix}.mp3`);
+        const buildMenu = () => {
+          menu.innerHTML = "";
+          const items = [];
+          if (media.ok && media.audio) items.push(["🎙 Giọng gốc của video", mp3Url(media.audio.currentSrc || media.audio.src, "giong goc")]);
+          [["sum", "✨ Tóm tắt — giọng AI", "tom tat AI"], ["tr", "✨ Bản dịch — giọng AI", "ban dich AI"], ["full", "✨ Toàn văn — giọng AI", "toan van AI"]].forEach(([k, label, suf]) => {
+            const a = aiStore[k];
+            if (a && a.state === "ready" && a.audio) items.push([label, mp3Url(a.audio.currentSrc || a.audio.src, suf)]);
+            else if (a && a.state === "loading") items.push([label + " (đang chuẩn bị...)", null]);
+          });
+          if (!items.length) { const p = document.createElement("div"); p.className = "dd-empty"; p.textContent = "Chưa có âm thanh để tải. Giọng gốc có ở video chép lời sau bản cập nhật; giọng AI có sau khi đã nghe/tạo."; menu.appendChild(p); return; }
+          items.forEach(([label, href]) => {
+            const el = document.createElement(href ? "a" : "span");
+            el.className = "dd-item" + (href ? "" : " disabled");
+            el.textContent = label;
+            if (href) { el.href = href; el.setAttribute("download", ""); el.onclick = () => { menu.hidden = true; toast("Đang chuẩn bị MP3... (tệp dài có thể mất vài giây)"); }; }
+            menu.appendChild(el);
+          });
+        };
+        mp3Btn.onclick = e => { e.stopPropagation(); if (menu.hidden) buildMenu(); menu.hidden = !menu.hidden; };
+        document.addEventListener("click", e => { if (!mp3Wrap.contains(e.target)) menu.hidden = true; });
+        mp3Wrap.append(mp3Btn, menu);
+        head.appendChild(mp3Wrap);
       }
       const dlBtn = document.createElement("button");
       dlBtn.className = "btn-ghost btn-sm";

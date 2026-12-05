@@ -499,6 +499,22 @@ def ask(
     return item
 
 
+class TtsQuotaError(Exception):
+    """Gemini báo hết lượt (429). daily=True: hết lượt trong ngày; wait: số giây nên chờ (theo phút)."""
+    def __init__(self, daily: bool, wait: float, raw: str):
+        super().__init__(raw)
+        self.daily, self.wait, self.raw = daily, wait, raw
+
+
+def _parse_429(body: str) -> TtsQuotaError:
+    import re as _re
+    low = body.lower()
+    daily = "perday" in low.replace("_", "").replace(" ", "") or "per day" in low or "daily" in low
+    m = _re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', body) or _re.search(r"retry in (\d+(?:\.\d+)?)\s*s", low)
+    wait = float(m.group(1)) if m else 30.0
+    return TtsQuotaError(daily, wait, body[:400])
+
+
 class TtsRequest(BaseModel):
     text: str
     job_id: str
@@ -532,7 +548,10 @@ def _gemini_tts_wav(text: str) -> bytes:
             return base64.b64decode(out["data"])
         last_err = "Phản hồi không có âm thanh."
     except urllib.error.HTTPError as exc:
-        last_err = f"{exc.code}: {exc.read().decode('utf-8', errors='ignore')[:300]}"
+        body_txt = exc.read().decode('utf-8', errors='ignore')
+        if exc.code == 429:
+            raise _parse_429(body_txt)  # hết lượt: không thử cách gọi khác (cũng tính lượt)
+        last_err = f"{exc.code}: {body_txt[:300]}"
     # Dự phòng: API generateContent (PCM 16-bit 24 kHz, không có header WAV)
     try:
         legacy = {
@@ -554,7 +573,10 @@ def _gemini_tts_wav(text: str) -> bytes:
             w.writeframes(pcm)
         return buf.getvalue()
     except urllib.error.HTTPError as exc:
-        last_err += f" | {exc.code}: {exc.read().decode('utf-8', errors='ignore')[:300]}"
+        body_txt = exc.read().decode('utf-8', errors='ignore')
+        if exc.code == 429:
+            raise _parse_429(body_txt)
+        last_err += f" | {exc.code}: {body_txt[:300]}"
     except Exception as exc:
         last_err += f" | {exc}"
     raise HTTPException(status_code=502, detail=f"Gemini TTS báo lỗi: {last_err}")
@@ -583,7 +605,10 @@ def tts(
     target = tts_dir / name
     if not target.exists():
         wav = tts_dir / (name + ".wav")
-        wav.write_bytes(_gemini_tts_wav(text))
+        try:
+            wav.write_bytes(_gemini_tts_wav(text))
+        except TtsQuotaError as qe:
+            raise HTTPException(status_code=429, detail=("Hết lượt giọng AI trong ngày" if qe.daily else "Giọng AI đang quá giới hạn mỗi phút") + f" (429). {qe.raw[:200]}")
         try:
             subprocess.run([cc._resolve_ffmpeg_bin(), "-y", "-i", str(wav), "-ac", "1", "-c:a", "aac", "-b:a", "64k",
                             "-movflags", "+faststart", "-loglevel", "error", str(target)], check=True, capture_output=True, timeout=300)
@@ -641,7 +666,7 @@ def tts_summary(
             cur: list[int] = []
             size = 0
             for i, c in enumerate(chunks):
-                if cur and size + len(c) > 900:
+                if cur and size + len(c) > 2500:  # đoạn lớn = ít lượt gọi API hơn
                     batches.append(cur)
                     cur, size = [], 0
                 cur.append(i)
@@ -655,14 +680,17 @@ def tts_summary(
                 text = " ".join(chunks[i] for i in idxs)
                 part = tts_dir / f"sum_{key}_{bi}.pcm"
                 if not part.exists():
-                    for attempt in range(3):
+                    for attempt in range(4):
                         try:
                             part.write_bytes(_to_pcm24k(_gemini_tts_wav(text)))
                             break
-                        except HTTPException as exc:
-                            if attempt == 2 or "429" not in str(exc.detail):
-                                raise
-                            time.sleep(10 * (attempt + 1))  # chạm giới hạn theo phút: chờ 10s, 20s rồi thử lại
+                        except TtsQuotaError as qe:
+                            if qe.daily:
+                                raise HTTPException(status_code=429, detail="Hết lượt giọng AI trong ngày của gói Gemini (429 · giới hạn theo ngày). "
+                                                    "Phần đã tạo được giữ lại, mai bấm nghe sẽ làm tiếp.")
+                            if attempt == 3:
+                                raise HTTPException(status_code=429, detail=f"Giọng AI đang quá giới hạn mỗi phút (429). {qe.raw[:200]}")
+                            time.sleep(min(65.0, qe.wait + 2))  # chờ đúng thời gian Gemini yêu cầu rồi làm tiếp
                 pcm = part.read_bytes()
                 start = len(pcm_all) / 2 / 24000
                 dur = len(pcm) / 2 / 24000
@@ -692,15 +720,29 @@ def tts_summary(
             "marks": meta["marks"], "duration": meta["duration"]}
 
 
+def _audio_response(target: Path, media_type: str, fmt: str, dl: str) -> FileResponse:
+    """Phát trực tiếp, hoặc tải về dạng MP3 (chuyển đổi 1 lần rồi lưu lại)."""
+    if fmt == "mp3":
+        mp3 = target.with_suffix(".mp3")
+        if not mp3.exists():
+            tmp = mp3.with_suffix(".tmp.mp3")
+            subprocess.run([cc._resolve_ffmpeg_bin(), "-y", "-loglevel", "error", "-i", str(target), "-vn", "-ac", "1",
+                            "-c:a", "libmp3lame", "-b:a", "96k", str(tmp)], check=True, capture_output=True, timeout=1800)
+            tmp.replace(mp3)
+        name = cc.sanitize_filename(dl or target.stem) or "audio"
+        return FileResponse(path=str(mp3), media_type="audio/mpeg", filename=name if name.lower().endswith(".mp3") else name + ".mp3")
+    return FileResponse(path=str(target), media_type=media_type)
+
+
 @app.get("/api/jobs/{job_id}/ai-audio/{file_path:path}")
-def ai_audio(job_id: str, file_path: str, exp: int = 0, sig: str = "") -> FileResponse:
+def ai_audio(job_id: str, file_path: str, exp: int = 0, sig: str = "", fmt: str = "", dl: str = "") -> FileResponse:
     if exp < time.time() or not hmac.compare_digest(sig, _media_sig(job_id, "ai/" + file_path, exp)):
         raise HTTPException(status_code=403, detail="Liên kết âm thanh đã hết hạn. Hãy tải lại trang.")
     base = (JOBS_ROOT / job_id / "ai").resolve()
     target = (base / file_path).resolve()
     if not str(target).startswith(str(base)) or not target.is_file():
         raise HTTPException(status_code=404, detail="Không tìm thấy âm thanh.")
-    return FileResponse(path=str(target), media_type="audio/wav" if target.suffix == ".wav" else "audio/mp4")
+    return _audio_response(target, "audio/wav" if target.suffix == ".wav" else "audio/mp4", fmt, dl)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -1143,7 +1185,7 @@ def media_info(
 
 
 @app.get("/api/jobs/{job_id}/media/{file_path:path}")
-def media_file(job_id: str, file_path: str, exp: int = 0, sig: str = "") -> FileResponse:
+def media_file(job_id: str, file_path: str, exp: int = 0, sig: str = "", fmt: str = "", dl: str = "") -> FileResponse:
     """Phát âm thanh gốc (hỗ trợ tua). Dùng chữ ký thay mật khẩu vì thẻ <audio> không gửi được header."""
     if exp < time.time() or not hmac.compare_digest(sig, _media_sig(job_id, file_path, exp)):
         raise HTTPException(status_code=403, detail="Liên kết âm thanh đã hết hạn. Hãy tải lại trang.")
@@ -1151,7 +1193,7 @@ def media_file(job_id: str, file_path: str, exp: int = 0, sig: str = "") -> File
     target = (out_dir / file_path).resolve()
     if not str(target).startswith(str(out_dir)) or not target.is_file() or ".media" not in target.parts:
         raise HTTPException(status_code=404, detail="Không tìm thấy âm thanh.")
-    return FileResponse(path=str(target), media_type="audio/mp4")
+    return _audio_response(target, "audio/mp4", fmt, dl)
 
 
 @app.get("/api/jobs/{job_id}/download/{file_path:path}")
