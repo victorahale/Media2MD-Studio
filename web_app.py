@@ -624,6 +624,7 @@ def tts(
 class TtsSummaryRequest(BaseModel):
     job_id: str
     chunks: list[str]
+    check_only: bool = False  # chỉ hỏi đã xong chưa, không gọi Gemini
 
 
 _TTS_LOCKS: dict[str, threading.Lock] = {}
@@ -636,12 +637,129 @@ def _to_pcm24k(wav_bytes: bytes) -> bytes:
     return r.stdout
 
 
+_TTS_DAILY_BLOCK = {"until": 0.0}  # hết lượt trong ngày: tạm ngưng gọi Gemini tới thời điểm này
+TTS_RETRY_SECONDS = int(os.environ.get("TTS_RETRY_SECONDS", "3600"))  # hết lượt ngày: cứ mỗi 1 giờ thử lại 1 lần
+_DAILY_MSG = ("Hết lượt giọng AI trong ngày của gói Gemini (429 · giới hạn theo ngày). "
+              "Máy chủ sẽ tự tạo tiếp khi có lượt lại, không cần bấm gì — xong là nghe được giọng AI.")
+
+
+def _summary_key(chunks: list[str]) -> str:
+    import hashlib
+    return hashlib.sha1(f"{TTS_MODEL}|{TTS_VOICE}|{TTS_STYLE}|".encode("utf-8") + "\n".join(chunks).encode("utf-8")).hexdigest()[:20]
+
+
+def _build_summary_tts(tts_dir: Path, chunks: list[str]) -> tuple[Path, Path]:
+    """Tạo trọn giọng AI cho bản tóm tắt (1 tệp liền mạch + mốc từng câu).
+    Mỗi đoạn lưu riêng nên lỗi giữa chừng thì lần sau làm tiếp. Hết lượt ngày → TtsQuotaError(daily=True)."""
+    import wave
+    key = _summary_key(chunks)
+    tts_dir.mkdir(parents=True, exist_ok=True)
+    audio_path, meta_path = tts_dir / f"sum_{key}.m4a", tts_dir / f"sum_{key}.json"
+    lock = _TTS_LOCKS.setdefault(key, threading.Lock())
+    with lock:  # nhiều người bấm / chạy ngầm cùng lúc chỉ tạo 1 lần
+        if audio_path.exists() and meta_path.exists():
+            return audio_path, meta_path
+        batches: list[list[int]] = []
+        cur: list[int] = []
+        size = 0
+        for i, c in enumerate(chunks):
+            if cur and size + len(c) > 2500:  # đoạn lớn = ít lượt gọi API hơn
+                batches.append(cur)
+                cur, size = [], 0
+            cur.append(i)
+            size += len(c) + 1
+        if cur:
+            batches.append(cur)
+        gap = b"\x00\x00" * int(24000 * 0.3)  # nghỉ 0,3 giây giữa các đoạn
+        pcm_all = bytearray()
+        marks = [0.0] * len(chunks)
+        for bi, idxs in enumerate(batches):
+            text = " ".join(chunks[i] for i in idxs)
+            part = tts_dir / f"sum_{key}_{bi}.pcm"
+            if not part.exists():
+                if time.time() < _TTS_DAILY_BLOCK["until"]:
+                    raise TtsQuotaError(True, 0, "đang tạm ngưng vì đã hết lượt trong ngày")
+                for attempt in range(4):
+                    try:
+                        part.write_bytes(_to_pcm24k(_gemini_tts_wav(text)))
+                        break
+                    except TtsQuotaError as qe:
+                        if qe.daily:
+                            _TTS_DAILY_BLOCK["until"] = time.time() + TTS_RETRY_SECONDS
+                            raise
+                        if attempt == 3:
+                            raise
+                        time.sleep(min(65.0, qe.wait + 2))  # chờ đúng thời gian Gemini yêu cầu rồi làm tiếp
+            pcm = part.read_bytes()
+            start = len(pcm_all) / 2 / 24000
+            dur = len(pcm) / 2 / 24000
+            total_chars = sum(len(chunks[i]) + 1 for i in idxs)
+            acc = 0
+            for i in idxs:
+                marks[i] = round(start + dur * acc / total_chars, 2)
+                acc += len(chunks[i]) + 1
+            pcm_all += pcm + gap
+        wav_tmp = tts_dir / f"sum_{key}.wav"
+        with wave.open(str(wav_tmp), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(24000)
+            w.writeframes(bytes(pcm_all))
+        subprocess.run([cc._resolve_ffmpeg_bin(), "-y", "-loglevel", "error", "-i", str(wav_tmp), "-ac", "1", "-c:a", "aac",
+                        "-b:a", "64k", "-movflags", "+faststart", str(audio_path)], check=True, capture_output=True, timeout=600)
+        wav_tmp.unlink(missing_ok=True)
+        for f in tts_dir.glob(f"sum_{key}_*.pcm"):
+            f.unlink(missing_ok=True)
+        meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000}), encoding="utf-8")
+        (tts_dir / f"sum_{key}.pending.json").unlink(missing_ok=True)
+    return audio_path, meta_path
+
+
+def _tts_background_worker() -> None:
+    """Chạy ngầm: tự tạo tiếp giọng AI cho các bản tóm tắt còn dang dở (vd. hết lượt ngày) — không cần ai bấm nghe."""
+    time.sleep(20)
+    while True:
+        try:
+            if TTS_ENABLED and time.time() >= _TTS_DAILY_BLOCK["until"]:
+                for pend in sorted(JOBS_ROOT.glob("*/ai/tts/sum_*.pending.json"), key=lambda p: p.stat().st_mtime):
+                    try:
+                        info = json.loads(pend.read_text(encoding="utf-8"))
+                    except Exception:
+                        pend.unlink(missing_ok=True)
+                        continue
+                    if time.time() < float(info.get("next_try", 0)):
+                        continue
+                    try:
+                        _build_summary_tts(pend.parent, info.get("chunks") or [])
+                        print(f"[tts] Đã tạo xong giọng AI chạy ngầm: {pend.parent.parent.parent.name}", flush=True)
+                    except TtsQuotaError as qe:
+                        if qe.daily:
+                            print("[tts] Hết lượt ngày, sẽ thử lại sau.", flush=True)
+                            break
+                        info["next_try"] = time.time() + 300
+                    except Exception as exc:  # lỗi khác: thử lại sau 1 giờ, tối đa 24 lần
+                        info["fails"] = int(info.get("fails", 0)) + 1
+                        info["next_try"] = time.time() + 3600
+                        print(f"[tts] Lỗi tạo giọng AI chạy ngầm: {exc}", flush=True)
+                        if info["fails"] >= 24:
+                            pend.unlink(missing_ok=True)
+                            continue
+                    if pend.exists():
+                        pend.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+        except Exception as exc:
+            print(f"[tts] worker: {exc}", flush=True)
+        time.sleep(60)
+
+
+threading.Thread(target=_tts_background_worker, daemon=True).start()
+
+
 @app.post("/api/tts-summary")
 def tts_summary(
     req: TtsSummaryRequest,
     x_app_password: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    """Tạo TRỌN giọng AI cho bản tóm tắt thành 1 tệp âm thanh liền mạch + mốc thời gian từng câu."""
+    """Tạo TRỌN giọng AI cho bản tóm tắt. Chưa xong được (hết lượt) thì ghi nhớ để máy chủ tự làm tiếp."""
     _verify_password(x_app_password)
     if not TTS_ENABLED:
         raise HTTPException(status_code=400, detail="Chưa bật giọng AI.")
@@ -652,66 +770,22 @@ def tts_summary(
         job = JOBS.get(req.job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình.")
-    import hashlib
-    import wave
-    key = hashlib.sha1(f"{TTS_MODEL}|{TTS_VOICE}|{TTS_STYLE}|" .encode("utf-8") + "\n".join(chunks).encode("utf-8")).hexdigest()[:20]
     tts_dir = job.work_dir / "ai" / "tts"
     tts_dir.mkdir(parents=True, exist_ok=True)
-    audio_path, meta_path = tts_dir / f"sum_{key}.m4a", tts_dir / f"sum_{key}.json"
-    lock = _TTS_LOCKS.setdefault(key, threading.Lock())
-    with lock:  # nhiều người bấm cùng lúc chỉ tạo 1 lần
-        if not (audio_path.exists() and meta_path.exists()):
-            # Gom câu thành đoạn ~900 ký tự (ít lượt gọi), mỗi đoạn lưu riêng để lỗi giữa chừng thì làm tiếp
-            batches: list[list[int]] = []
-            cur: list[int] = []
-            size = 0
-            for i, c in enumerate(chunks):
-                if cur and size + len(c) > 2500:  # đoạn lớn = ít lượt gọi API hơn
-                    batches.append(cur)
-                    cur, size = [], 0
-                cur.append(i)
-                size += len(c) + 1
-            if cur:
-                batches.append(cur)
-            gap = b"\x00\x00" * int(24000 * 0.3)  # nghỉ 0,3 giây giữa các đoạn
-            pcm_all = bytearray()
-            marks = [0.0] * len(chunks)
-            for bi, idxs in enumerate(batches):
-                text = " ".join(chunks[i] for i in idxs)
-                part = tts_dir / f"sum_{key}_{bi}.pcm"
-                if not part.exists():
-                    for attempt in range(4):
-                        try:
-                            part.write_bytes(_to_pcm24k(_gemini_tts_wav(text)))
-                            break
-                        except TtsQuotaError as qe:
-                            if qe.daily:
-                                raise HTTPException(status_code=429, detail="Hết lượt giọng AI trong ngày của gói Gemini (429 · giới hạn theo ngày). "
-                                                    "Phần đã tạo được giữ lại, mai bấm nghe sẽ làm tiếp.")
-                            if attempt == 3:
-                                raise HTTPException(status_code=429, detail=f"Giọng AI đang quá giới hạn mỗi phút (429). {qe.raw[:200]}")
-                            time.sleep(min(65.0, qe.wait + 2))  # chờ đúng thời gian Gemini yêu cầu rồi làm tiếp
-                pcm = part.read_bytes()
-                start = len(pcm_all) / 2 / 24000
-                dur = len(pcm) / 2 / 24000
-                total_chars = sum(len(chunks[i]) + 1 for i in idxs)
-                acc = 0
-                for i in idxs:
-                    marks[i] = round(start + dur * acc / total_chars, 2)
-                    acc += len(chunks[i]) + 1
-                pcm_all += pcm + gap
-            wav_tmp = tts_dir / f"sum_{key}.wav"
-            with wave.open(str(wav_tmp), "wb") as w:
-                w.setnchannels(1)
-                w.setsampwidth(2)
-                w.setframerate(24000)
-                w.writeframes(bytes(pcm_all))
-            subprocess.run([cc._resolve_ffmpeg_bin(), "-y", "-loglevel", "error", "-i", str(wav_tmp), "-ac", "1", "-c:a", "aac",
-                            "-b:a", "64k", "-movflags", "+faststart", str(audio_path)], check=True, capture_output=True, timeout=600)
-            wav_tmp.unlink(missing_ok=True)
-            for f in tts_dir.glob(f"sum_{key}_*.pcm"):
-                f.unlink(missing_ok=True)
-            meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000}), encoding="utf-8")
+    key = _summary_key(chunks)
+    pending = tts_dir / f"sum_{key}.pending.json"
+    ready = (tts_dir / f"sum_{key}.m4a").exists() and (tts_dir / f"sum_{key}.json").exists()
+    if not ready:
+        if req.check_only:
+            return {"pending": True}
+        if not pending.exists():  # ghi nhớ việc cần làm: lỡ hết lượt thì máy chủ tự làm tiếp
+            pending.write_text(json.dumps({"chunks": chunks}, ensure_ascii=False), encoding="utf-8")
+    try:
+        audio_path, meta_path = _build_summary_tts(tts_dir, chunks)
+    except TtsQuotaError as qe:
+        if qe.daily:
+            raise HTTPException(status_code=429, detail=_DAILY_MSG)
+        raise HTTPException(status_code=429, detail=f"Giọng AI đang quá giới hạn mỗi phút (429), máy chủ sẽ tự thử lại sau ít phút. {qe.raw[:200]}")
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     rel = f"tts/{audio_path.name}"
     exp = int(time.time()) + 12 * 3600

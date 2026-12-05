@@ -172,6 +172,7 @@
     .btn-danger { color: var(--danger); }
     .btn-danger:hover:not(:disabled) { background: var(--danger-soft) !important; border-color: #fca5a5; }
     .btn-sm { padding: 6px 12px; font-size: 13px; }
+    a.btn-ghost { display: inline-flex; align-items: center; font-size: 13px; font-weight: 600; border-radius: 8px; padding: 6px 12px; border: 1px solid var(--border-strong); text-decoration: none; cursor: pointer; line-height: normal; }
     .btn-block { width: 100%; padding: 12px 16px; font-size: 15px; }
     button:disabled { opacity: .55; cursor: not-allowed; }
 
@@ -1244,6 +1245,7 @@
       };
       // ===== Chế độ nghe GIỌNG GỐC cho tab Toàn văn (khi máy chủ có lưu âm thanh) =====
       const media = { ok: false, audio: null, segs: [], k: -1, dur: 0 };
+      let mp3Link = null;
       // Chế độ giọng theo từng tab: "orig" (giọng gốc, chỉ Toàn văn) | "tts" (giọng máy) | "ai" (giọng AI)
       tts.modeByTab = { full: "orig", sum: TTS_ON ? "ai" : "tts", tr: "tts" };
       // Giọng máy chỉ còn là phương án dự phòng (khi không có giọng AI / giọng gốc)
@@ -1393,6 +1395,7 @@
           const tv = panes.full.querySelector(".tts-view");
           panes.full.insertBefore(ov, tv);
           media.ok = true;
+          if (mp3Link) mp3Link.hidden = false;
           tts.modeByTab.full = "orig";
           applyMode();
         } catch (_) {}
@@ -1400,7 +1403,7 @@
       // ===== GIỌNG AI: tạo trước TRỌN bài thành 1 tệp âm thanh, bấm là nghe mượt =====
       // Tóm tắt: tự tạo ngay khi có bản tóm tắt · Bản dịch / Toàn văn: chỉ tạo khi bạn chọn "Giọng AI"
       const aiStore = {};
-      const aiOf = tab => aiStore[tab] || (aiStore[tab] = { audio: null, marks: [], key: "", state: "idle", promise: null, pending: null, err: "" });
+      const aiOf = tab => aiStore[tab] || (aiStore[tab] = { audio: null, marks: [], key: "", state: "idle", promise: null, pending: null, err: "", poll: 0 });
       const isAi = () => TTS_ON && curMode() === "ai" && (tts.chunks || []).length > 0;
       const aiCur = () => aiOf(state.tab);
       const aiLabel = () => {
@@ -1424,24 +1427,32 @@
         const e = aiCur().err || "";
         const daily = /trong ngày|theo ngày/i.test(e);
         const limit = /429|quota|exhausted|rate|giới hạn/i.test(e);
-        toast(daily ? "Giọng AI đã hết lượt hôm nay — đọc bằng giọng máy (mai sẽ tự dùng lại giọng AI)"
-          : limit ? "Giọng AI đang quá giới hạn mỗi phút — đọc tạm bằng giọng máy, lát nữa bấm lại"
+        toast(daily ? "Giọng AI tạm hết lượt — đọc tạm bằng giọng máy. Máy chủ sẽ tự tạo tiếp, xong sẽ báo bạn"
+          : limit ? "Giọng AI đang quá giới hạn mỗi phút — đọc tạm bằng giọng máy, máy chủ tự thử lại sau ít phút"
           : "Chưa tạo được giọng AI — đọc tạm bằng giọng máy", 6000);
         if (e) appendLog("Giọng AI: " + e);
         start(i);
       };
-      const aiPrepare = tab => {
+      const aiPrepare = (tab, checkOnly = false) => {
         const chunks = tts.byKey[tab] || [];
         if (!TTS_ON || !chunks.length) return;
         const a = aiOf(tab), key = chunks.join("\n");
         if (a.key === key && a.state !== "error") return a.promise;
-        if (a.audio) a.audio.pause();
-        a.key = key; a.state = "loading"; a.marks = []; a.err = "";
-        if (state.tab === tab) aiLabel();
-        a.promise = fetch("/api/tts-summary", { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ job_id: jobId, chunks }) })
+        if (!checkOnly) {
+          if (a.audio) a.audio.pause();
+          a.key = key; a.state = "loading"; a.marks = []; a.err = "";
+          if (state.tab === tab) aiLabel();
+        }
+        clearTimeout(a.poll);
+        const wasWaiting = checkOnly;
+        a.promise = fetch("/api/tts-summary", { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ job_id: jobId, chunks, check_only: checkOnly }) })
           .then(async r => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || `Lỗi máy chủ (${r.status})`); return d; })
           .then(d => {
             if (a.key !== key) return;
+            if (d.pending) {  // máy chủ vẫn đang chờ lượt để tạo tiếp: lát nữa hỏi lại
+              a.poll = setTimeout(() => aiPrepare(tab, true), 3 * 60e3);
+              return;
+            }
             if (!a.audio) {
               a.audio = new Audio();
               a.audio.preservesPitch = true;
@@ -1460,14 +1471,18 @@
             a.audio.src = d.url;
             a.audio.load();
             a.marks = d.marks || [];
-            a.state = "ready";
+            a.state = "ready"; a.err = "";
             if (state.tab === tab) aiLabel();
+            if (wasWaiting) toast({ sum: "Giọng AI cho bản tóm tắt đã sẵn sàng ✨", tr: "Giọng AI cho bản dịch đã sẵn sàng ✨", full: "Giọng AI cho toàn văn đã sẵn sàng ✨" }[tab] || "Giọng AI đã sẵn sàng ✨", 5000);
             if (a.pending != null && isAi() && aiCur() === a) { const i = a.pending; a.pending = null; aiPlayAt(i); }
           })
           .catch(err => {
             if (a.key !== key) return;
+            if (checkOnly) { a.poll = setTimeout(() => aiPrepare(tab, true), 3 * 60e3); return; }
             a.state = "error"; a.err = err.message;
             if (state.tab === tab) aiLabel();
+            // Hết lượt: máy chủ tự làm tiếp ở chế độ chạy ngầm → trang chỉ cần hỏi lại định kỳ (không tốn lượt)
+            if (/429|giới hạn|hết lượt/i.test(a.err)) a.poll = setTimeout(() => aiPrepare(tab, true), 3 * 60e3);
             if (a.pending != null && isAi() && aiCur() === a) { const i = a.pending; a.pending = null; aiFallback(i); }
           });
         return a.promise;
@@ -1475,7 +1490,7 @@
       const aiWant = i => {
         const a = aiCur();
         if (a.state === "ready") return aiPlayAt(i);
-        if (a.state === "error") { if (!/trong ngày|theo ngày/i.test(a.err)) aiPrepare(state.tab); return aiFallback(i); }
+        if (a.state === "error") { if (!/429|giới hạn|hết lượt/i.test(a.err)) aiPrepare(state.tab); return aiFallback(i); }
         a.pending = i;
         showPos(i);
         aiPrepare(state.tab);
@@ -1801,40 +1816,22 @@
         };
         head.appendChild(copyBtn);
       }
-      // Tải âm thanh MP3: giọng gốc / giọng AI của tóm tắt, bản dịch, toàn văn (nếu đã có)
+      // Tải MP3 giọng gốc của video (hiện ra khi máy chủ có lưu âm thanh gốc)
       if (text) {
-        const mp3Wrap = document.createElement("div");
-        mp3Wrap.className = "dd";
-        const mp3Btn = document.createElement("button");
-        mp3Btn.className = "btn-ghost btn-sm";
-        mp3Btn.textContent = "Tải MP3 ▾";
-        const menu = document.createElement("div");
-        menu.className = "dd-menu";
-        menu.hidden = true;
+        mp3Link = document.createElement("a");
+        mp3Link.className = "btn-ghost btn-sm";
+        mp3Link.textContent = "Tải MP3";
+        mp3Link.title = "Tải âm thanh gốc của video (MP3)";
+        mp3Link.setAttribute("download", "");
         const base = fname.replace(/\.(md|txt)$/i, "");
-        const mp3Url = (src, suffix) => src + (src.includes("?") ? "&" : "?") + "fmt=mp3&dl=" + encodeURIComponent(`${base} - ${suffix}.mp3`);
-        const buildMenu = () => {
-          menu.innerHTML = "";
-          const items = [];
-          if (media.ok && media.audio) items.push(["🎙 Giọng gốc của video", mp3Url(media.audio.currentSrc || media.audio.src, "giong goc")]);
-          [["sum", "✨ Tóm tắt — giọng AI", "tom tat AI"], ["tr", "✨ Bản dịch — giọng AI", "ban dich AI"], ["full", "✨ Toàn văn — giọng AI", "toan van AI"]].forEach(([k, label, suf]) => {
-            const a = aiStore[k];
-            if (a && a.state === "ready" && a.audio) items.push([label, mp3Url(a.audio.currentSrc || a.audio.src, suf)]);
-            else if (a && a.state === "loading") items.push([label + " (đang chuẩn bị...)", null]);
-          });
-          if (!items.length) { const p = document.createElement("div"); p.className = "dd-empty"; p.textContent = "Chưa có âm thanh để tải. Giọng gốc có ở video chép lời sau bản cập nhật; giọng AI có sau khi đã nghe/tạo."; menu.appendChild(p); return; }
-          items.forEach(([label, href]) => {
-            const el = document.createElement(href ? "a" : "span");
-            el.className = "dd-item" + (href ? "" : " disabled");
-            el.textContent = label;
-            if (href) { el.href = href; el.setAttribute("download", ""); el.onclick = () => { menu.hidden = true; toast("Đang chuẩn bị MP3... (tệp dài có thể mất vài giây)"); }; }
-            menu.appendChild(el);
-          });
+        mp3Link.onclick = () => {
+          if (!media.audio) return false;
+          const src = media.audio.currentSrc || media.audio.src;
+          mp3Link.href = src + (src.includes("?") ? "&" : "?") + "fmt=mp3&dl=" + encodeURIComponent(`${base}.mp3`);
+          toast("Đang chuẩn bị MP3... (lần đầu với video dài có thể mất vài giây)");
         };
-        mp3Btn.onclick = e => { e.stopPropagation(); if (menu.hidden) buildMenu(); menu.hidden = !menu.hidden; };
-        document.addEventListener("click", e => { if (!mp3Wrap.contains(e.target)) menu.hidden = true; });
-        mp3Wrap.append(mp3Btn, menu);
-        head.appendChild(mp3Wrap);
+        mp3Link.hidden = !media.ok;
+        head.appendChild(mp3Link);
       }
       const dlBtn = document.createElement("button");
       dlBtn.className = "btn-ghost btn-sm";
