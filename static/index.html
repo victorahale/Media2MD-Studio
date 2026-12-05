@@ -88,6 +88,18 @@
     .job-act .btn-retry { color: var(--primary); border-color: #c7d7fe; }
     .drawer-search { padding: 12px 18px; border-bottom: 1px solid var(--border); }
     .drawer-search input { padding: 8px 12px; }
+    .storage { padding: 12px 18px; border-bottom: 1px solid var(--border); background: #fcfcfd; }
+    .storage-text { font-size: 12.5px; color: #475467; margin-bottom: 6px; line-height: 1.5; }
+    .storage-text b { color: var(--text); }
+    .storage-text.warn b.free { color: var(--danger); }
+    .storage-bar { display: flex; height: 6px; border-radius: 99px; background: #e4e7ec; overflow: hidden; }
+    .sb-hist { background: #7c3aed; }
+    .sb-other { background: #98a2b3; }
+    .storage-bar.warn .sb-other { background: #f97066; }
+    .search-row { display: flex; gap: 8px; }
+    .search-row input { flex: 1; min-width: 0; }
+    .search-row select { width: auto; padding: 8px 30px 8px 10px; font-size: 13px; }
+    .job-size { font-variant-numeric: tabular-nums; }
     .cat-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
     .cat-chip { background: #f2f4f7; border: 1px solid transparent; border-radius: 99px; padding: 3px 10px; font-size: 12.5px; font-weight: 500; color: #475467; }
     .cat-chip:hover { border-color: #c7d7fe; }
@@ -536,8 +548,18 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
       </button>
     </div>
+    <div class="storage" id="storageBox" hidden>
+      <div class="storage-text" id="storageText"></div>
+      <div class="storage-bar"><div class="sb-hist" id="sbHist"></div><div class="sb-other" id="sbOther"></div></div>
+    </div>
     <div class="drawer-search">
-      <input id="jobsSearch" type="text" placeholder="Tìm theo tên video hoặc chủ đề..." autocomplete="off" />
+      <div class="search-row">
+        <input id="jobsSearch" type="text" placeholder="Tìm theo tên video hoặc chủ đề..." autocomplete="off" />
+        <select id="jobsSort" title="Sắp xếp">
+          <option value="new" selected>Mới nhất</option>
+          <option value="size">Nặng nhất</option>
+        </select>
+      </div>
       <div class="cat-chips" id="catChips"></div>
     </div>
     <div class="drawer-body" id="jobsList"><div class="hint" style="padding:16px;">Đang tải...</div></div>
@@ -1960,6 +1982,12 @@
       sec = Math.max(0, Math.round(sec));
       return sec < 60 ? `${sec} giây` : `${Math.floor(sec / 60)} phút ${sec % 60 ? (sec % 60) + " giây" : ""}`.trim();
     }
+    function fmtBytes(b) {
+      if (!b) return "0 MB";
+      if (b >= 1073741824) return (b / 1073741824).toFixed(b >= 10737418240 ? 0 : 1) + " GB";
+      if (b >= 1048576) return Math.max(1, Math.round(b / 1048576)) + " MB";
+      return Math.max(1, Math.round(b / 1024)) + " KB";
+    }
     function clock(ts) { const d = new Date(ts * 1000); return d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }); }
     function dayLabel(ts) {
       const d = new Date(ts * 1000), today = new Date();
@@ -2002,6 +2030,7 @@
         sub.appendChild(chip);
         let info = clock(j.finished_at || j.created_at);
         if (j.status === "done") info += ` · ${j.file_count} tệp` + (j.started_at ? ` · mất ${fmtDur(j.finished_at - j.started_at)}` : "");
+        if (j.size) info += ` · ${fmtBytes(j.size)}`;
         else if (j.status === "error" && j.message) info += ` · ${j.message}`;
         sub.appendChild(document.createTextNode(info));
         sub.title = sub.textContent;
@@ -2075,6 +2104,12 @@
       const done = jobs.filter(j => !active.includes(j));
       const addGroup = name => { const g = document.createElement("div"); g.className = "job-group"; g.textContent = name; list.appendChild(g); };
       if (active.length) { addGroup("Đang xử lý"); active.forEach(j => list.appendChild(jobRow(j))); }
+      if ($("jobsSort").value === "size") {
+        addGroup("Nặng nhất trước — tiện chọn để xoá");
+        [...done].sort((a, b) => (b.size || 0) - (a.size || 0)).forEach(j => list.appendChild(jobRow(j)));
+        if (!jobs.length) list.innerHTML = '<div class="hint" style="padding:16px 18px;">Không có lượt nào.</div>';
+        return;
+      }
       let day = "";
       for (const j of done) {
         const d = dayLabel(j.finished_at || j.created_at);
@@ -2084,6 +2119,7 @@
       if (!jobs.length) list.innerHTML = `<div class="hint" style="padding:16px 18px;">${q ? "Không tìm thấy video phù hợp." : "Chưa có lượt chuyển đổi nào."}</div>`;
     }
     $("jobsSearch").addEventListener("input", renderHistory);
+    $("jobsSort").addEventListener("change", renderHistory);
     async function refreshJobs() {
       try {
         const res = await fetch("/api/jobs?limit=1000", { headers: authHeaders() });
@@ -2091,6 +2127,18 @@
         const data = await res.json();
         lastJobs = data.jobs || [];
         lastCats = data.categories || [];
+        if (data.disk && data.disk.total) {
+          const d = data.disk, hist = data.history_bytes || 0;
+          const freePct = d.free / d.total * 100;
+          const warn = freePct < 10 || d.free < 5 * 1073741824;
+          $("storageBox").hidden = false;
+          $("storageText").className = "storage-text" + (warn ? " warn" : "");
+          $("storageText").innerHTML = `Lịch sử đang chiếm <b>${fmtBytes(hist)}</b> · Ổ đĩa VPS còn trống <b class="free">${fmtBytes(d.free)}</b> / ${fmtBytes(d.total)}` + (warn ? " — sắp đầy, nên xoá bớt lượt nặng" : "");
+          $("sbHist").style.width = (hist / d.total * 100) + "%";
+          $("sbOther").style.width = (Math.max(0, d.used - hist) / d.total * 100) + "%";
+          document.querySelector(".storage-bar").classList.toggle("warn", warn);
+          $("storageBox").title = `Tím: lịch sử Tóm tắt video · Xám: dữ liệu khác trên VPS (hệ thống, node...)`;
+        }
         $("catList").innerHTML = "";
         lastCats.forEach(c => { const o = document.createElement("option"); o.value = c.name; $("catList").appendChild(o); });
         const active = lastJobs.filter(j => j.status === "running" || j.status === "queued");

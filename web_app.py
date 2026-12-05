@@ -931,6 +931,26 @@ async def convert_stream(
     )
 
 
+_SIZE_CACHE: dict[str, tuple[float, int]] = {}
+
+
+def _job_size(job: WebJob) -> int:
+    """Dung lượng thư mục của một lượt (byte), lưu tạm 60 giây cho nhẹ máy."""
+    now = time.time()
+    hit = _SIZE_CACHE.get(job.job_id)
+    if hit and now - hit[0] < 60 and job.status not in ("running",):
+        return hit[1]
+    total = 0
+    for f in job.work_dir.rglob("*"):
+        try:
+            if f.is_file():
+                total += f.stat().st_size
+        except OSError:
+            pass
+    _SIZE_CACHE[job.job_id] = (now, total)
+    return total
+
+
 @app.get("/api/jobs")
 def list_jobs(
     limit: int = 50,
@@ -952,6 +972,7 @@ def list_jobs(
         m["can_retry"] = j.status in ("cancelled", "error") and bool(j.inputs)
         m.pop("inputs", None)
         m["file_count"] = len(j.files)
+        m["size"] = _job_size(j)
         m["position"] = waiting.index(j.job_id) + 1 if j.job_id in waiting else 0
         items.append(m)
     counts: dict[str, int] = {}
@@ -959,7 +980,14 @@ def list_jobs(
         if j.category:
             counts[j.category] = counts.get(j.category, 0) + 1
     cats = [{"name": k, "count": v} for k, v in sorted(counts.items(), key=lambda x: x[0].lower())]
-    return {"jobs": items, "retention_days": RETENTION_DAYS, "categories": cats, "total": len(jobs)}
+    try:
+        du = shutil.disk_usage(JOBS_ROOT)
+        disk = {"total": du.total, "used": du.used, "free": du.free}
+    except Exception:
+        disk = {}
+    history_bytes = sum(_job_size(j) for j in jobs)
+    return {"jobs": items, "retention_days": RETENTION_DAYS, "categories": cats, "total": len(jobs),
+            "history_bytes": history_bytes, "disk": disk}
 
 
 @app.get("/api/jobs/{job_id}/events")
