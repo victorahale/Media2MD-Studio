@@ -115,7 +115,12 @@
     .dropzone .hint { font-size: 12px; }
     .file-chips { display: flex; flex-wrap: wrap; gap: 6px; }
     .file-chips:not(:empty) { margin-top: 10px; }
-    .chip { background: var(--primary-soft); color: var(--primary); border-radius: 99px; padding: 4px 10px; font-size: 12.5px; font-weight: 500; }
+    .chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; background: var(--primary-soft); color: var(--primary); border-radius: 99px; padding: 3px 4px 3px 10px; font-size: 12.5px; font-weight: 500; cursor: default; }
+    .chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chip-x { width: 20px; height: 20px; padding: 0; border: none; border-radius: 50%; background: transparent; color: var(--primary); display: grid; place-items: center; flex-shrink: 0; font-size: 15px; line-height: 1; font-weight: 500; }
+    .chip-x:hover { background: #dbe5ff; color: var(--danger); }
+    .chip-clear { background: none; border: none; padding: 3px 6px; font-size: 12.5px; font-weight: 500; color: var(--muted); text-decoration: underline; }
+    .chip-clear:hover { color: var(--danger); }
     .divider { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; margin: 16px 0; }
     .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
 
@@ -437,19 +442,46 @@
     function renderPickedFiles() {
       const box = $("selectedFilesText");
       box.innerHTML = "";
-      pickedFiles.forEach(f => {
+      pickedFiles.forEach((f, i) => {
         const c = document.createElement("span");
         c.className = "chip";
-        c.textContent = `${f.name} · ${fmtSize(f.size)}`;
+        c.title = f.name;
+        c.onclick = e => e.stopPropagation();
+        const n = document.createElement("span");
+        n.className = "chip-name";
+        n.textContent = `${f.name} · ${fmtSize(f.size)}`;
+        const x = document.createElement("button");
+        x.type = "button";
+        x.className = "chip-x";
+        x.textContent = "×";
+        x.title = "Bỏ tệp này";
+        x.setAttribute("aria-label", `Bỏ ${f.name}`);
+        x.onclick = e => { e.stopPropagation(); pickedFiles.splice(i, 1); renderPickedFiles(); };
+        c.append(n, x);
         box.appendChild(c);
       });
+      if (pickedFiles.length > 1) {
+        const clr = document.createElement("button");
+        clr.type = "button";
+        clr.className = "chip-clear";
+        clr.textContent = "Bỏ tất cả";
+        clr.onclick = e => { e.stopPropagation(); pickedFiles = []; renderPickedFiles(); };
+        box.appendChild(clr);
+      }
+    }
+    // Thêm tệp vào danh sách (không thay thế), bỏ qua tệp trùng
+    function addFiles(list) {
+      const key = f => `${f.name}|${f.size}|${f.lastModified}`;
+      const have = new Set(pickedFiles.map(key));
+      for (const f of list) if (!have.has(key(f))) { pickedFiles.push(f); have.add(key(f)); }
+      renderPickedFiles();
     }
     const fileInput = $("fileInput");
     const dropzone = $("dropzone");
-    fileInput.addEventListener("change", () => { pickedFiles = Array.from(fileInput.files); renderPickedFiles(); });
+    fileInput.addEventListener("change", () => { addFiles(Array.from(fileInput.files)); fileInput.value = ""; });
     dropzone.addEventListener("dragover", e => { e.preventDefault(); dropzone.classList.add("active"); });
     dropzone.addEventListener("dragleave", () => dropzone.classList.remove("active"));
-    dropzone.addEventListener("drop", e => { e.preventDefault(); dropzone.classList.remove("active"); pickedFiles = Array.from(e.dataTransfer.files); renderPickedFiles(); });
+    dropzone.addEventListener("drop", e => { e.preventDefault(); dropzone.classList.remove("active"); addFiles(Array.from(e.dataTransfer.files)); });
 
     /* ---------- Tiện ích ---------- */
     function appendLog(msg) {
