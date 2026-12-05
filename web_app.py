@@ -371,7 +371,8 @@ SHORT_TITLE_PROMPT = (
 
 
 class ShortTitleRequest(BaseModel):
-    summary: str
+    summary: str = ""
+    set: str | None = None  # người dùng tự đặt tên (rỗng = để AI đặt lại)
 
 
 @app.post("/api/jobs/{job_id}/short-title")
@@ -386,6 +387,10 @@ def short_title(
         job = JOBS.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình.")
+    if req.set is not None:  # tự đổi tên
+        job.short_title = " ".join(req.set.split())[:80]
+        job.save()
+        return {"short_title": job.short_title}
     if job.short_title or len(job.files) != 1:
         return {"short_title": job.short_title}
     return {"short_title": _make_short_title(job, _require_ai(req.summary))}
@@ -398,7 +403,7 @@ def _make_short_title(job: "WebJob", summary: str) -> str:
     """Gọi AI đặt tiêu đề ngắn (lỗi thì ghi nhật ký, 1 giờ sau mới thử lại cho video đó)."""
     if job.short_title:
         return job.short_title
-    if time.time() - _SHORT_TRIED.get(job.job_id, 0) < 3600:
+    if time.time() - _SHORT_TRIED.get(job.job_id, 0) < 600:  # lỗi (vd. hết lượt) thì 10 phút sau thử lại
         return ""
     _SHORT_TRIED[job.job_id] = time.time()
     try:
@@ -887,6 +892,114 @@ def _align_marks(pcm: bytes, est: list[float], lens: list[int] | None = None) ->
     return [round(min(x, total), 2) for x in out]
 
 
+_ALIGN_LOCK = threading.Lock()
+
+
+def _norm_words(t: str) -> list[str]:
+    import re as _re
+    import unicodedata
+    t = unicodedata.normalize("NFC", t.lower())
+    return [w for w in _re.sub(r"[^\w\s]", " ", t).split() if w]
+
+
+def _whisper_align(pcm: bytes, chunks: list[str]) -> list[float] | None:
+    """Căn mốc câu chính xác: cho bộ nhận giọng nói nghe lại giọng AI, lấy thời điểm từng từ,
+    rồi khớp với chữ của từng câu. Không tốn API (chạy trên VPS)."""
+    import difflib
+    import wave
+    n = len(chunks)
+    if n < 2:
+        return None
+    ours: list[str] = []
+    owner: list[int] = []
+    for ci, c in enumerate(chunks):
+        ws = _norm_words(c)
+        ours += ws
+        owner += [ci] * len(ws)
+    if not ours:
+        return None
+    vi = sum(ch in "ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ" for ch in " ".join(ours)) > len(ours) * 0.1
+    with _ALIGN_LOCK:
+        try:
+            from faster_whisper import WhisperModel
+            cache = getattr(cc, "_FASTER_WHISPER_CACHE", {})
+            model = cache.get("large-v3-turbo")
+            if model is None:
+                model = WhisperModel("large-v3-turbo", device="auto", compute_type="int8")
+                cache["large-v3-turbo"] = model
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                tmp = tf.name
+            with wave.open(tmp, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(24000)
+                w.writeframes(pcm)
+            segs, _ = model.transcribe(tmp, language="vi" if vi else None, word_timestamps=True, beam_size=1,
+                                       condition_on_previous_text=False, vad_filter=False)
+            theirs: list[str] = []
+            times: list[float] = []
+            for sg in segs:
+                for wd in (sg.words or []):
+                    for piece in _norm_words(wd.word or ""):
+                        theirs.append(piece)
+                        times.append(float(wd.start))
+        except Exception as exc:
+            print(f"[tts] Không căn mốc bằng nhận giọng nói được: {exc}", flush=True)
+            return None
+        finally:
+            try:
+                os.unlink(tmp)
+            except Exception:
+                pass
+    if not theirs:
+        return None
+    sm = difflib.SequenceMatcher(None, ours, theirs, autojunk=False)
+    match: dict[int, int] = {}
+    for blk in sm.get_matching_blocks():
+        for k in range(blk.size):
+            match[blk.a + k] = blk.b + k
+    first_word = {}
+    for i, ci in enumerate(owner):
+        first_word.setdefault(ci, i)
+    out: list[float | None] = [None] * n
+    for ci in range(n):
+        if ci not in first_word:
+            continue
+        start = first_word[ci]
+        end = first_word.get(ci + 1, len(ours)) if ci + 1 in first_word else len(ours)
+        for k in range(start, min(end, start + 4)):  # từ đầu câu (hoặc 1–3 từ kế tiếp) phải khớp
+            if k in match:
+                t = times[match[k]]
+                if k > start and match[k] > 0:  # lùi về từ đầu câu theo tỉ lệ
+                    t = times[max(0, match[k] - (k - start))]
+                out[ci] = max(0.0, t - 0.12)
+                break
+    hits = [k for k in range(n) if out[k] is not None]
+    if len(hits) < max(2, int(n * 0.6)):
+        print(f"[tts] Căn mốc bằng nhận giọng nói chỉ khớp {len(hits)}/{n} câu, dùng cách dự phòng.", flush=True)
+        return None
+    out[0] = 0.0 if out[0] is None else out[0]
+    total = len(pcm) / 2 / 24000
+    res: list[float] = []
+    for k in range(n):  # câu không khớp: nội suy giữa 2 câu khớp gần nhất theo số chữ
+        if out[k] is None:
+            lo = max(h for h in range(k) if out[h] is not None)
+            nxt = [h for h in range(k + 1, n) if out[h] is not None]
+            hi_t = out[nxt[0]] if nxt else total
+            hi = nxt[0] if nxt else n
+            span = sum(len(chunks[j]) + 1 for j in range(lo, hi)) or 1
+            done = sum(len(chunks[j]) + 1 for j in range(lo, k))
+            out[k] = out[lo] + (hi_t - out[lo]) * done / span
+        res.append(round(min(float(out[k]), total), 2))
+    for k in range(1, n):
+        res[k] = max(res[k], res[k - 1] + 0.05)
+    return res
+
+
+def _best_marks(pcm: bytes, est: list[float], chunks: list[str]) -> list[float]:
+    return _whisper_align(pcm, chunks) or _align_marks(pcm, est, [len(c) for c in chunks])
+
+
 def _summary_key(chunks: list[str]) -> str:
     import hashlib
     return hashlib.sha1(f"{TTS_MODEL}|{TTS_VOICE}|{TTS_STYLE}|".encode("utf-8") + "\n".join(chunks).encode("utf-8")).hexdigest()[:20]
@@ -978,8 +1091,8 @@ def _build_summary_tts(tts_dir: Path, chunks: list[str]) -> tuple[Path, Path]:
         wav_tmp.unlink(missing_ok=True)
         for f in tts_dir.glob(f"sum_{key}_*.pcm"):
             f.unlink(missing_ok=True)
-        marks = _align_marks(bytes(pcm_all), marks, [len(c) for c in chunks])
-        meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000, "v": 2,
+        marks = _best_marks(bytes(pcm_all), marks, chunks)
+        meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000, "v": 3,
                                          "provider": "azure" if use_azure else "gemini"}), encoding="utf-8")
         (tts_dir / f"sum_{key}.pending.json").unlink(missing_ok=True)
     return audio_path, meta_path
@@ -1070,12 +1183,13 @@ def tts_summary(
             raise HTTPException(status_code=429, detail=_DAILY_MSG)
         raise HTTPException(status_code=429, detail=f"Giọng AI đang quá giới hạn mỗi phút (429), máy chủ sẽ tự thử lại sau ít phút. {qe.raw[:200]}")
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    if meta.get("v") != 2:  # giọng AI tạo từ bản cũ: căn lại mốc câu cho khớp (1 lần, không tốn API)
+    if meta.get("v") != 3:  # giọng AI tạo từ bản cũ: căn lại mốc câu cho khớp (1 lần, không tốn API)
         try:
             r = subprocess.run([cc._resolve_ffmpeg_bin(), "-loglevel", "error", "-i", str(audio_path), "-f", "s16le", "-ac", "1", "-ar", "24000", "pipe:1"],
                                capture_output=True, check=True, timeout=300)
-            meta["marks"] = _align_marks(r.stdout, meta["marks"])
-            meta["v"] = 2
+            if len(meta["marks"]) == len(chunks):
+                meta["marks"] = _best_marks(r.stdout, meta["marks"], chunks)
+            meta["v"] = 3
             meta_path.write_text(json.dumps(meta), encoding="utf-8")
         except Exception:
             pass

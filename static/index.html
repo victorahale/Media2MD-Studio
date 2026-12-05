@@ -106,6 +106,12 @@
     .cat-chip.on { background: var(--primary); color: #fff; }
     .cat-tag { display: inline-block; background: #f4ebff; color: #6941c6; border-radius: 6px; padding: 0 7px; font-size: 11.5px; font-weight: 600; margin-right: 6px; cursor: pointer; vertical-align: 1px; }
     .cat-field { margin-top: 14px; }
+    .cat-quick { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .pop-menu { position: fixed; z-index: 100; min-width: 200px; max-width: 280px; max-height: 70vh; overflow-y: auto; background: #fff; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 32px rgba(16,24,40,.18); padding: 6px; }
+    .pop-head { font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; padding: 8px 10px 4px; }
+    .pop-item { display: block; width: 100%; text-align: left; background: none; border: none; border-radius: 6px; padding: 8px 10px; font-size: 13.5px; font-weight: 500; color: var(--text); }
+    .pop-item:hover { background: #f2f4f7; }
+    .pop-item.on { color: var(--primary); font-weight: 600; }
     .queue-card { margin-bottom: 16px; overflow: hidden; }
     .queue-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
     .queue-head strong { font-size: 14px; }
@@ -440,6 +446,7 @@
               <label class="label" for="category">Chủ đề <span class="hint" style="font-weight:400;">(tuỳ chọn, để dễ tìm lại)</span></label>
               <input id="category" type="text" list="catList" autocomplete="off" placeholder="VD: Học anh văn, Triết lý kinh doanh" />
               <datalist id="catList"></datalist>
+              <div id="catQuick" class="cat-quick" hidden></div>
             </div>
           </section>
 
@@ -1111,6 +1118,7 @@
       const fname = f.split("/").pop();
       const card = document.createElement("div");
       card.className = "result";
+      card.dataset.job = jobId;
       const head = document.createElement("div");
       head.className = "result-head";
       const name = document.createElement("span");
@@ -2152,11 +2160,11 @@
       }
       const act = document.createElement("div");
       act.className = "job-act";
-      const mk = (label, cls, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn-ghost btn-sm " + cls; b.textContent = label; b.onclick = e => { e.stopPropagation(); fn(); }; act.appendChild(b); };
+      const mk = (label, cls, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn-ghost btn-sm " + cls; b.textContent = label; b.onclick = e => { e.stopPropagation(); fn(e); }; act.appendChild(b); };
       if (active) mk("Huỷ", "btn-danger", () => cancelJobById(j.job_id));
       else if (!compact) {
         if (j.can_retry) mk("Chạy lại", "btn-retry", () => retryJob(j.job_id));
-        mk("Chủ đề", "", () => setCategory(j));
+        mk("Chủ đề ▾", "", ev => openJobMenu(j, ev.currentTarget));
         mk("Xoá", "", () => deleteJob(j.job_id, j.title));
       }
       row.onclick = () => openJob(j.job_id);
@@ -2181,10 +2189,56 @@
         box.appendChild(b);
       });
     }
-    async function setCategory(j) {
-      const names = lastCats.map(c => c.name);
-      const v = prompt(`Chủ đề cho "${j.title}"` + (names.length ? `\n\nĐang có: ${names.join(" · ")}` : "") + "\n\n(Để trống = bỏ phân loại)", j.category || "");
+    // Chủ đề có sẵn: bấm là chọn, khỏi gõ lại
+    function renderCatQuick() {
+      const box = $("catQuick"), inp = $("category");
+      if (!box) return;
+      box.innerHTML = "";
+      box.hidden = !lastCats.length;
+      lastCats.forEach(c => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "cat-chip" + (inp.value.trim() === c.name ? " on" : "");
+        b.textContent = c.name;
+        b.onclick = () => { inp.value = inp.value.trim() === c.name ? "" : c.name; inp.dispatchEvent(new Event("input")); renderCatQuick(); };
+        box.appendChild(b);
+      });
+    }
+    document.addEventListener("input", e => { if (e.target && e.target.id === "category") renderCatQuick(); });
+    function closePop() { document.querySelectorAll(".pop-menu").forEach(x => x.remove()); }
+    document.addEventListener("click", closePop);
+    function openJobMenu(j, anchor) {
+      closePop();
+      const m = document.createElement("div");
+      m.className = "pop-menu";
+      m.onclick = e => e.stopPropagation();
+      const head = t => { const h = document.createElement("div"); h.className = "pop-head"; h.textContent = t; m.appendChild(h); };
+      const item = (label, fn, on = false) => { const b = document.createElement("button"); b.type = "button"; b.className = "pop-item" + (on ? " on" : ""); b.textContent = label; b.onclick = () => { closePop(); fn(); }; m.appendChild(b); };
+      head("Chủ đề");
+      lastCats.forEach(c => item((j.category === c.name ? "✓ " : "") + c.name, () => saveCategory(j, c.name), j.category === c.name));
+      item("＋ Chủ đề mới…", () => { const v = prompt("Tên chủ đề mới (VD: Học anh văn):", ""); if (v && v.trim()) saveCategory(j, v.trim()); });
+      if (j.category) item("Bỏ phân loại", () => saveCategory(j, ""));
+      head("Tên video");
+      item("✏️ Đổi tên…", () => renameJob(j));
+      document.body.appendChild(m);
+      const r = anchor.getBoundingClientRect();
+      m.style.top = Math.min(window.innerHeight - m.offsetHeight - 8, r.bottom + 4) + "px";
+      m.style.left = Math.max(8, Math.min(window.innerWidth - m.offsetWidth - 8, r.right - m.offsetWidth)) + "px";
+    }
+    async function renameJob(j) {
+      const v = prompt("Tên ngắn gọn cho video (để trống = để AI đặt lại):", j.short_title || "");
       if (v === null) return;
+      try {
+        const res = await fetch(`/api/jobs/${j.job_id}/short-title`, { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ set: v }) });
+        if (handleAuthFail(res)) return;
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) return alert(d.detail || "Không lưu được.");
+        document.querySelectorAll(`.result[data-job="${j.job_id}"] .result-name`).forEach(n => { n.textContent = d.short_title || n.title; });
+      } catch (_) { return alert("Không kết nối được máy chủ."); }
+      refreshJobs();
+    }
+    async function setCategory(j, anchor) { if (anchor) return openJobMenu(j, anchor); }
+    async function saveCategory(j, v) {
       try {
         const res = await fetch(`/api/jobs/${j.job_id}/category`, { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ category: v }) });
         if (handleAuthFail(res)) return;
@@ -2241,6 +2295,7 @@
         }
         $("catList").innerHTML = "";
         lastCats.forEach(c => { const o = document.createElement("option"); o.value = c.name; $("catList").appendChild(o); });
+        renderCatQuick();
         const active = lastJobs.filter(j => j.status === "running" || j.status === "queued");
         hasActive = active.length > 0;
         $("jobsBadge").hidden = !active.length;
