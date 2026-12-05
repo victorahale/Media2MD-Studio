@@ -100,16 +100,18 @@
     .result-name { flex: 1; font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .result textarea { border: none; border-radius: 0; min-height: 240px; font-size: 13.5px; line-height: 1.6; box-shadow: none; }
     .empty { text-align: center; color: var(--muted); padding: 18px 0 6px; font-size: 13.5px; }
-    .summary { border-bottom: 1px solid var(--border); background: #fbfcff; padding: 14px 16px; }
-    .summary-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-    .summary-head strong { flex: 1; font-size: 13.5px; color: var(--primary); }
-    .summary-body { font-size: 14px; line-height: 1.65; }
-    .summary-body h3 { font-size: 14px; margin: 12px 0 4px; }
+    .tabs { display: flex; gap: 4px; padding: 8px 12px 0; border-bottom: 1px solid var(--border); background: #fafbfc; }
+    .tabs button { background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 10px 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+    .tabs button.active { color: var(--primary); border-bottom-color: var(--primary); }
+    .tabs button:hover:not(.active) { color: var(--text); }
+    .summary-body { padding: 14px 16px; font-size: 14px; line-height: 1.65; max-height: 520px; overflow-y: auto; }
+    .summary-body h3 { font-size: 14px; margin: 14px 0 4px; }
     .summary-body h3:first-child { margin-top: 0; }
     .summary-body ul { margin: 4px 0; padding-left: 20px; }
+    .summary-body ul ul { margin: 2px 0; }
     .summary-body li { margin: 3px 0; }
     .summary-body p { margin: 4px 0; }
-    .summary-note { color: var(--muted); font-size: 12.5px; margin-top: 8px; }
+    .summary-note { color: var(--muted); font-size: 12.5px; padding: 0 16px 12px; }
     .logbox { margin-top: 10px; background: #f9fafb; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; max-height: 240px; overflow-y: auto; white-space: pre-wrap; color: #475467; }
   </style>
 </head>
@@ -427,74 +429,30 @@
     function escapeHtml(t) {
       return t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     }
-    // Hiển thị Markdown đơn giản: tiêu đề, gạch đầu dòng, chữ đậm
+    // Hiển thị Markdown đơn giản: tiêu đề, danh sách 2 cấp, chữ đậm
     function miniMarkdown(md) {
       const out = [];
-      let inList = false;
+      let depth = 0;
       const inline = t => escapeHtml(t).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+      const setDepth = d => {
+        while (depth < d) { out.push("<ul>"); depth++; }
+        while (depth > d) { out.push("</ul>"); depth--; }
+      };
       for (const raw of md.split("\n")) {
-        const line = raw.trim();
-        const li = line.match(/^[-*•]\s+(.*)$/) || line.match(/^\d+[.)]\s+(.*)$/);
+        const li = raw.match(/^(\s*)(?:[-*•]|\d+[.)])\s+(.*)$/);
         if (li) {
-          if (!inList) { out.push("<ul>"); inList = true; }
-          out.push(`<li>${inline(li[1])}</li>`);
+          setDepth(li[1].replace(/\t/g, "    ").length >= 2 ? 2 : 1);
+          out.push(`<li>${inline(li[2])}</li>`);
           continue;
         }
-        if (inList) { out.push("</ul>"); inList = false; }
+        const line = raw.trim();
+        if (!line) continue;
+        setDepth(0);
         const h = line.match(/^#{1,6}\s+(.*)$/);
-        if (h) out.push(`<h3>${inline(h[1])}</h3>`);
-        else if (line) out.push(`<p>${inline(line)}</p>`);
+        out.push(h ? `<h3>${inline(h[1])}</h3>` : `<p>${inline(line)}</p>`);
       }
-      if (inList) out.push("</ul>");
+      setDepth(0);
       return out.join("");
-    }
-
-    async function summarize(text, card, ta, btn) {
-      btn.disabled = true;
-      btn.textContent = "Đang tóm tắt...";
-      try {
-        const res = await fetch("/api/summarize", {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ text }),
-        });
-        if (handleAuthFail(res)) return;
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.detail || `Lỗi máy chủ (${res.status})`);
-
-        card.querySelector(".summary")?.remove();
-        const box = document.createElement("div");
-        box.className = "summary";
-        const head = document.createElement("div");
-        head.className = "summary-head";
-        const title = document.createElement("strong");
-        title.textContent = "Bản tóm tắt AI";
-        const copyBtn = document.createElement("button");
-        copyBtn.className = "btn-ghost btn-sm";
-        copyBtn.textContent = "Copy";
-        const hidden = document.createElement("textarea");
-        hidden.value = data.summary;
-        hidden.hidden = true;
-        copyBtn.onclick = () => copyText(data.summary, hidden, copyBtn);
-        head.append(title, copyBtn);
-        const body = document.createElement("div");
-        body.className = "summary-body";
-        body.innerHTML = miniMarkdown(data.summary);
-        box.append(head, body, hidden);
-        if (data.truncated) {
-          const note = document.createElement("div");
-          note.className = "summary-note";
-          note.textContent = "Văn bản quá dài nên chỉ phần đầu được dùng để tóm tắt.";
-          box.appendChild(note);
-        }
-        card.insertBefore(box, ta);
-        btn.textContent = "Tóm tắt lại";
-      } catch (err) {
-        alert(err.message);
-        btn.textContent = "Tóm tắt";
-      } finally {
-        btn.disabled = false;
-      }
     }
 
     async function renderResult(jobId, f) {
@@ -510,28 +468,85 @@
       name.title = fname;
       head.appendChild(name);
 
-      const isText = /\.(md|txt)$/i.test(f);
-      let ta = null, text = "";
-      if (isText) {
+      let text = "";
+      if (/\.(md|txt)$/i.test(f)) {
         const res = await fetch(url, { headers: authHeaders() });
-        if (res.ok) {
-          text = await res.text();
-          const copyBtn = document.createElement("button");
-          copyBtn.className = "btn-primary btn-sm";
-          copyBtn.textContent = "Copy";
-          ta = document.createElement("textarea");
-          ta.readOnly = true;
-          ta.value = text;
-          copyBtn.onclick = () => copyText(text, ta, copyBtn);
-          if (SUMMARY_ON) {
-            const sumBtn = document.createElement("button");
-            sumBtn.className = "btn-ghost btn-sm";
-            sumBtn.textContent = "Tóm tắt";
-            sumBtn.onclick = () => summarize(text, card, ta, sumBtn);
-            head.appendChild(sumBtn);
-          }
-          head.appendChild(copyBtn);
+        if (res.ok) text = await res.text();
+      }
+
+      const state = { tab: "full", summary: "" };
+      const tabs = document.createElement("div");
+      tabs.className = "tabs";
+      tabs.hidden = true;
+      const tabFull = document.createElement("button");
+      tabFull.textContent = "Toàn văn";
+      const tabSum = document.createElement("button");
+      tabSum.textContent = "Tóm tắt AI";
+      tabs.append(tabFull, tabSum);
+
+      const ta = document.createElement("textarea");
+      ta.readOnly = true;
+      ta.value = text;
+      const sumPane = document.createElement("div");
+      sumPane.className = "summary-body";
+      sumPane.hidden = true;
+      const note = document.createElement("div");
+      note.className = "summary-note";
+      note.hidden = true;
+
+      const setTab = t => {
+        state.tab = t;
+        tabFull.classList.toggle("active", t === "full");
+        tabSum.classList.toggle("active", t === "sum");
+        ta.hidden = t !== "full";
+        sumPane.hidden = t !== "sum";
+        note.hidden = t !== "sum" || !note.textContent;
+      };
+      tabFull.onclick = () => setTab("full");
+      tabSum.onclick = () => setTab("sum");
+
+      if (text) {
+        if (SUMMARY_ON) {
+          const sumBtn = document.createElement("button");
+          sumBtn.className = "btn-ghost btn-sm";
+          sumBtn.textContent = "Tóm tắt";
+          sumBtn.onclick = async () => {
+            sumBtn.disabled = true;
+            sumBtn.textContent = "Đang tóm tắt...";
+            try {
+              const res = await fetch("/api/summarize", {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ text }),
+              });
+              if (handleAuthFail(res)) return;
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(data.detail || `Lỗi máy chủ (${res.status})`);
+              state.summary = data.summary;
+              sumPane.innerHTML = miniMarkdown(data.summary);
+              note.textContent = data.truncated ? "Văn bản quá dài nên chỉ phần đầu được dùng để tóm tắt." : "";
+              tabs.hidden = false;
+              setTab("sum");
+              sumBtn.textContent = "Tóm tắt lại";
+            } catch (err) {
+              alert(err.message);
+              sumBtn.textContent = state.summary ? "Tóm tắt lại" : "Tóm tắt";
+            } finally {
+              sumBtn.disabled = false;
+            }
+          };
+          head.appendChild(sumBtn);
         }
+        const copyBtn = document.createElement("button");
+        copyBtn.className = "btn-primary btn-sm";
+        copyBtn.textContent = "Copy";
+        copyBtn.onclick = () => {
+          const isSum = state.tab === "sum";
+          const helper = document.createElement("textarea");
+          helper.value = isSum ? state.summary : text;
+          copyText(helper.value, isSum ? helper : ta, copyBtn);
+        };
+        head.appendChild(copyBtn);
       }
       const dlBtn = document.createElement("button");
       dlBtn.className = "btn-ghost btn-sm";
@@ -540,7 +555,8 @@
       head.appendChild(dlBtn);
 
       card.appendChild(head);
-      if (ta) card.appendChild(ta);
+      if (text) card.append(tabs, ta, sumPane, note);
+      setTab("full");
       $("previewBox").appendChild(card);
     }
 
