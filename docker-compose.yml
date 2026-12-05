@@ -11,7 +11,7 @@ services:
       - MAX_UPLOAD_MB=2000
       - OMP_NUM_THREADS=6
       - JOBS_DIR=/data/jobs
-      - RETENTION_DAYS=7
+      - RETENTION_DAYS=30
     volumes:
       - hf-cache:/root/.cache/huggingface
       - jobs-data:/data
