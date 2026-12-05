@@ -944,7 +944,9 @@
       const label = [...$("ttsRate").options].find(o => o.value === String(v));
       document.querySelectorAll(".rate-btn").forEach(b => { b.textContent = label ? label.textContent : v + "×"; });
       saveSettings();
-      // Đang đọc: đọc tiếp từ câu hiện tại với tốc độ mới
+      // Giọng gốc: đổi tốc độ ngay, không ngắt
+      ORIG_AUDIOS.forEach(au => { try { au.playbackRate = parseFloat(v) || 1; au.preservesPitch = true; } catch (_) {} });
+      // Giọng máy đang đọc: đọc tiếp từ câu hiện tại với tốc độ mới
       if (TTS.btn && TTS.chunks) playFrom(TTS.idx || 0);
     }
     function playFrom(start) {
@@ -1276,6 +1278,7 @@
           media.dur = d.duration || d.segments[d.segments.length - 1].e;
           const a = new Audio();
           a.preload = "metadata";
+          a.preservesPitch = true;
           a.src = d.audio_url;
           media.audio = a;
           ORIG_AUDIOS.add(a);
