@@ -705,6 +705,7 @@
       return out.filter(c => /\p{L}/u.test(c));
     }
     function stopSpeech() {
+      TTS.gen = (TTS.gen || 0) + 1;  // vô hiệu các câu đang xếp hàng
       if ("speechSynthesis" in window) speechSynthesis.cancel();
       if (TTS.btn) { setPlayLabel(TTS.btn, false); TTS.btn = null; }
     }
@@ -719,7 +720,22 @@
       $("ttsRate").value = v;
       document.querySelectorAll(".rate-group button").forEach(b => b.classList.toggle("on", b.dataset.v === String(v)));
       saveSettings();
-      if (TTS.btn && TTS.md) { const btn = TTS.btn, md = TTS.md; stopSpeech(); speak(md, btn); }
+      // Đang đọc: đọc tiếp từ câu hiện tại với tốc độ mới
+      if (TTS.btn && TTS.chunks) playFrom(TTS.idx || 0);
+    }
+    function playFrom(start) {
+      const btn = TTS.btn, chunks = TTS.chunks, voice = TTS.voice;
+      const gen = TTS.gen = (TTS.gen || 0) + 1;
+      speechSynthesis.cancel();
+      const rate = parseFloat($("ttsRate").value) || 1;
+      for (let i = start; i < chunks.length; i++) {
+        const u = new SpeechSynthesisUtterance(chunks[i]);
+        u.voice = voice; u.lang = voice.lang; u.rate = rate;
+        u.onstart = () => { if (TTS.gen === gen) TTS.idx = i; };
+        if (i === chunks.length - 1) u.onend = () => { if (TTS.gen === gen) stopSpeech(); };
+        u.onerror = e => { if (TTS.gen === gen && e.error !== "interrupted" && e.error !== "canceled") stopSpeech(); };
+        speechSynthesis.speak(u);
+      }
     }
     function speak(md, btn) {
       if (TTS.btn === btn) return stopSpeech();
@@ -728,17 +744,9 @@
       if (!voice) return alert("Trình duyệt này chưa có giọng đọc tiếng Việt. Hãy dùng Microsoft Edge (Windows/Mac) hoặc Safari trên iPad/iPhone.");
       const chunks = speechChunks(mdToSpeech(md));
       if (!chunks.length) return;
-      const rate = parseFloat($("ttsRate").value) || 1;
-      TTS.btn = btn;
-      TTS.md = md;
+      Object.assign(TTS, { btn, md, chunks, voice, idx: 0 });
       setPlayLabel(btn, true);
-      chunks.forEach((c, i) => {
-        const u = new SpeechSynthesisUtterance(c);
-        u.voice = voice; u.lang = voice.lang; u.rate = rate;
-        if (i === chunks.length - 1) u.onend = () => { if (TTS.btn === btn) stopSpeech(); };
-        u.onerror = () => { if (TTS.btn === btn) stopSpeech(); };
-        speechSynthesis.speak(u);
-      });
+      playFrom(0);
     }
 
     // Nhận biết văn bản tiếng Việt qua tỉ lệ chữ có dấu tiếng Việt
