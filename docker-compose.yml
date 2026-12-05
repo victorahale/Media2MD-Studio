@@ -11,7 +11,7 @@ services:
       - MAX_UPLOAD_MB=2000
       - OMP_NUM_THREADS=6
       - JOBS_DIR=/data/jobs
-      - RETENTION_DAYS=30
+      - RETENTION_DAYS=0   # 0 = lưu vĩnh viễn; VD 365 = tự xoá sau 1 năm
     volumes:
       - hf-cache:/root/.cache/huggingface
       - jobs-data:/data

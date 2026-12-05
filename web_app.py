@@ -37,7 +37,7 @@ STATIC_DIR = APP_DIR / "static"
 # Thư mục lưu tiến trình & kết quả (gắn volume Docker để không mất khi khởi động lại)
 JOBS_ROOT = Path(os.environ.get("JOBS_DIR", "").strip() or (Path(tempfile.gettempdir()) / "media2md_web_jobs"))
 JOBS_ROOT.mkdir(parents=True, exist_ok=True)
-RETENTION_DAYS = float(os.environ.get("RETENTION_DAYS", "7"))
+RETENTION_DAYS = float(os.environ.get("RETENTION_DAYS", "0"))  # 0 = lưu vĩnh viễn
 
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "200"))
@@ -77,6 +77,7 @@ class WebJob:
     out_dir: Path
     status: str = "queued"  # queued | running | done | error | cancelled
     title: str = ""
+    category: str = ""  # chủ đề do người dùng đặt (VD: Học anh văn)
     sources: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
@@ -93,7 +94,7 @@ class WebJob:
 
     def meta(self) -> dict[str, Any]:
         return {
-            "job_id": self.job_id, "status": self.status, "title": self.title, "sources": self.sources,
+            "job_id": self.job_id, "status": self.status, "title": self.title, "category": self.category, "sources": self.sources,
             "files": self.files, "created_at": self.created_at, "started_at": self.started_at,
             "finished_at": self.finished_at, "progress": self.progress, "message": self.message,
             "params": self.params, "inputs": self.inputs,
@@ -155,7 +156,7 @@ def _load_jobs_from_disk() -> None:
             m = json.loads(jf.read_text(encoding="utf-8"))
             work_dir = jf.parent
             job = WebJob(job_id=m["job_id"], work_dir=work_dir, out_dir=work_dir / "outputs")
-            for k in ("status", "title", "sources", "files", "created_at", "started_at", "finished_at", "progress", "message", "params", "inputs"):
+            for k in ("status", "title", "category", "sources", "files", "created_at", "started_at", "finished_at", "progress", "message", "params", "inputs"):
                 if k in m:
                     setattr(job, k, m[k])
             ev_file = work_dir / "events.jsonl"
@@ -851,6 +852,7 @@ async def convert_stream(
     include_frontmatter: bool = Form(default=True),
     prefer_captions: bool = Form(default=True),
     max_items: int = Form(default=50),
+    category: str = Form(default=""),
     x_app_password: str | None = Header(default=None),
 ) -> StreamingResponse:
     _verify_password(x_app_password)
@@ -890,7 +892,8 @@ async def convert_stream(
 
     sources = [Path(x).name if isinstance(x, Path) else str(x) for x in inputs]
     title = sources[0] + (f" (+{len(sources) - 1})" if len(sources) > 1 else "")
-    job = WebJob(job_id=job_id, work_dir=work_dir, out_dir=out_dir, status="queued", title=title, sources=sources)
+    job = WebJob(job_id=job_id, work_dir=work_dir, out_dir=out_dir, status="queued", title=title, sources=sources,
+                 category=" ".join((category or "").split())[:60])
 
     params = {
         "output_format": output_format, "language": language, "whisper_model": whisper_model,
@@ -942,7 +945,7 @@ def list_jobs(
         waiting = list(WAITING)
     jobs.sort(key=lambda j: (order.get(j.status, 2), waiting.index(j.job_id) if j.job_id in waiting else 0, -j.created_at))
     items = []
-    for j in jobs[: max(1, min(limit, 200))]:
+    for j in jobs[: max(1, min(limit, 2000))]:
         m = j.meta()
         m.pop("sources", None)
         m.pop("params", None)
@@ -951,7 +954,12 @@ def list_jobs(
         m["file_count"] = len(j.files)
         m["position"] = waiting.index(j.job_id) + 1 if j.job_id in waiting else 0
         items.append(m)
-    return {"jobs": items, "retention_days": RETENTION_DAYS}
+    counts: dict[str, int] = {}
+    for j in jobs:
+        if j.category:
+            counts[j.category] = counts.get(j.category, 0) + 1
+    cats = [{"name": k, "count": v} for k, v in sorted(counts.items(), key=lambda x: x[0].lower())]
+    return {"jobs": items, "retention_days": RETENTION_DAYS, "categories": cats, "total": len(jobs)}
 
 
 @app.get("/api/jobs/{job_id}/events")
@@ -1034,6 +1042,27 @@ def retry_job(
     _enqueue(job)
     _broadcast_positions()
     return {"status": job.status, "job_id": job_id}
+
+
+class CategoryRequest(BaseModel):
+    category: str = ""
+
+
+@app.post("/api/jobs/{job_id}/category")
+def set_category(
+    job_id: str,
+    req: CategoryRequest,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Đặt / đổi / bỏ chủ đề cho một lượt chuyển đổi."""
+    _verify_password(x_app_password)
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình.")
+    job.category = " ".join((req.category or "").split())[:60]
+    job.save()
+    return {"category": job.category}
 
 
 @app.delete("/api/jobs/{job_id}")

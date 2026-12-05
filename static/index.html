@@ -88,6 +88,12 @@
     .job-act .btn-retry { color: var(--primary); border-color: #c7d7fe; }
     .drawer-search { padding: 12px 18px; border-bottom: 1px solid var(--border); }
     .drawer-search input { padding: 8px 12px; }
+    .cat-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .cat-chip { background: #f2f4f7; border: 1px solid transparent; border-radius: 99px; padding: 3px 10px; font-size: 12.5px; font-weight: 500; color: #475467; }
+    .cat-chip:hover { border-color: #c7d7fe; }
+    .cat-chip.on { background: var(--primary); color: #fff; }
+    .cat-tag { display: inline-block; background: #f4ebff; color: #6941c6; border-radius: 6px; padding: 0 7px; font-size: 11.5px; font-weight: 600; margin-right: 6px; cursor: pointer; vertical-align: 1px; }
+    .cat-field { margin-top: 14px; }
     .queue-card { margin-bottom: 16px; overflow: hidden; }
     .queue-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
     .queue-head strong { font-size: 14px; }
@@ -402,6 +408,11 @@
                 <button id="scanBtn" class="btn-ghost" onclick="scanChannel()">Quét kênh</button>
               </div>
             </details>
+            <div class="cat-field">
+              <label class="label" for="category">Chủ đề <span class="hint" style="font-weight:400;">(tuỳ chọn, để dễ tìm lại)</span></label>
+              <input id="category" type="text" list="catList" autocomplete="off" placeholder="VD: Học anh văn, Triết lý kinh doanh" />
+              <datalist id="catList"></datalist>
+            </div>
           </section>
 
           <details class="section opts" id="optsBox">
@@ -526,7 +537,8 @@
       </button>
     </div>
     <div class="drawer-search">
-      <input id="jobsSearch" type="text" placeholder="Tìm theo tên video..." autocomplete="off" />
+      <input id="jobsSearch" type="text" placeholder="Tìm theo tên video hoặc chủ đề..." autocomplete="off" />
+      <div class="cat-chips" id="catChips"></div>
     </div>
     <div class="drawer-body" id="jobsList"><div class="hint" style="padding:16px;">Đang tải...</div></div>
   </aside>
@@ -665,7 +677,7 @@
     }
     /* ---------- Lưu tuỳ chọn trên trình duyệt ---------- */
     const SETTINGS_KEY = "m2m_settings";
-    const SETTING_IDS = ["outputFormat", "language", "whisperModel", "scanLimit", "includeFrontmatter", "includeTimestamps", "preferCaptions", "autoSummary", "autoTranslate", "ttsRate"];
+    const SETTING_IDS = ["outputFormat", "language", "whisperModel", "scanLimit", "includeFrontmatter", "includeTimestamps", "preferCaptions", "autoSummary", "autoTranslate", "ttsRate", "category"];
     const DEFAULTS = {};
     SETTING_IDS.forEach(id => { const el = $(id); DEFAULTS[id] = el.type === "checkbox" ? el.checked : el.value; });
 
@@ -674,6 +686,7 @@
         if (!(id in obj)) return;
         const el = $(id);
         if (el.type === "checkbox") el.checked = !!obj[id];
+        else if (el.tagName !== "SELECT") el.value = obj[id] || "";
         else if ([...el.options].some(o => o.value === obj[id])) el.value = obj[id];
       });
       updateOptsBrief();
@@ -1993,6 +2006,14 @@
         sub.appendChild(document.createTextNode(info));
         sub.title = sub.textContent;
       }
+      if (j.category) {
+        const tag = document.createElement("span");
+        tag.className = "cat-tag";
+        tag.textContent = j.category;
+        tag.title = "Lọc theo chủ đề này";
+        tag.onclick = e => { e.stopPropagation(); catFilter = j.category; renderHistory(); };
+        t.prepend(tag);
+      }
       main.append(t, sub);
       if (j.status === "running") {
         const bar = document.createElement("div");
@@ -2006,17 +2027,49 @@
       if (active) mk("Huỷ", "btn-danger", () => cancelJobById(j.job_id));
       else if (!compact) {
         if (j.can_retry) mk("Chạy lại", "btn-retry", () => retryJob(j.job_id));
+        mk("Chủ đề", "", () => setCategory(j));
         mk("Xoá", "", () => deleteJob(j.job_id, j.title));
       }
       row.onclick = () => openJob(j.job_id);
       row.append(lead, main, act);
       return row;
     }
-    let lastJobs = [], hasActive = false;
+    let lastJobs = [], hasActive = false, lastCats = [], catFilter = "";
+    const NO_CAT = "\u0000none";
+    function renderCatChips() {
+      const box = $("catChips");
+      box.innerHTML = "";
+      const none = lastJobs.filter(j => !j.category).length;
+      const items = [["", `Tất cả · ${lastJobs.length}`], ...lastCats.map(c => [c.name, `${c.name} · ${c.count}`]), ...(none && lastCats.length ? [[NO_CAT, `Chưa phân loại · ${none}`]] : [])];
+      if (items.length <= 1) { box.hidden = true; return; }
+      box.hidden = false;
+      items.forEach(([v, label]) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "cat-chip" + (catFilter === v ? " on" : "");
+        b.textContent = label;
+        b.onclick = () => { catFilter = catFilter === v ? "" : v; renderHistory(); };
+        box.appendChild(b);
+      });
+    }
+    async function setCategory(j) {
+      const names = lastCats.map(c => c.name);
+      const v = prompt(`Chủ đề cho "${j.title}"` + (names.length ? `\n\nĐang có: ${names.join(" · ")}` : "") + "\n\n(Để trống = bỏ phân loại)", j.category || "");
+      if (v === null) return;
+      try {
+        const res = await fetch(`/api/jobs/${j.job_id}/category`, { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ category: v }) });
+        if (handleAuthFail(res)) return;
+        if (!res.ok) { const d = await res.json().catch(() => ({})); return alert(d.detail || "Không lưu được."); }
+      } catch (_) { return alert("Không kết nối được máy chủ."); }
+      refreshJobs();
+    }
     function renderHistory() {
       const list = $("jobsList");
       const q = ($("jobsSearch").value || "").trim().toLowerCase();
-      const jobs = lastJobs.filter(j => !q || (j.title || "").toLowerCase().includes(q));
+      renderCatChips();
+      const jobs = lastJobs.filter(j =>
+        (!q || (j.title || "").toLowerCase().includes(q) || (j.category || "").toLowerCase().includes(q)) &&
+        (catFilter === "" || (catFilter === NO_CAT ? !j.category : j.category === catFilter)));
       list.innerHTML = "";
       const active = jobs.filter(j => j.status === "running" || j.status === "queued");
       const done = jobs.filter(j => !active.includes(j));
@@ -2033,15 +2086,18 @@
     $("jobsSearch").addEventListener("input", renderHistory);
     async function refreshJobs() {
       try {
-        const res = await fetch("/api/jobs", { headers: authHeaders() });
+        const res = await fetch("/api/jobs?limit=1000", { headers: authHeaders() });
         if (res.status === 401) return;
         const data = await res.json();
         lastJobs = data.jobs || [];
+        lastCats = data.categories || [];
+        $("catList").innerHTML = "";
+        lastCats.forEach(c => { const o = document.createElement("option"); o.value = c.name; $("catList").appendChild(o); });
         const active = lastJobs.filter(j => j.status === "running" || j.status === "queued");
         hasActive = active.length > 0;
         $("jobsBadge").hidden = !active.length;
         $("jobsBadge").textContent = active.length;
-        $("jobsSub").textContent = `Dùng chung cho mọi người · tự xoá sau ${data.retention_days} ngày`;
+        $("jobsSub").textContent = data.retention_days > 0 ? `Dùng chung cho mọi người · tự xoá sau ${data.retention_days} ngày` : "Dùng chung cho mọi người · lưu vĩnh viễn";
         // Thẻ Hàng đợi: hiện khi có nhiều lượt cùng lúc, hoặc máy đang bận với lượt của người khác
         const mineActive = active.some(j => j.job_id === currentJobId);
         const showQueue = active.length >= 2 || (active.length >= 1 && !mineActive);
@@ -2181,6 +2237,7 @@
       fd.append("include_timestamps", $("includeTimestamps").checked);
       fd.append("include_frontmatter", $("includeFrontmatter").checked);
       fd.append("max_items", $("scanLimit").value);
+      fd.append("category", $("category").value.trim());
       return fd;
     }
     // Đang có tiến trình hiển thị: gửi thêm vào hàng đợi nhưng vẫn giữ màn hình hiện tại
