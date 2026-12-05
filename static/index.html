@@ -56,7 +56,9 @@
     .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
 
     /* Thanh trạng thái dính trên cùng của cột kết quả */
-    .status-card { position: sticky; top: 0; z-index: 5; padding: 14px 16px; margin-bottom: 16px; }
+    .status-card { padding: 14px 16px; margin-bottom: 16px; }
+    .result-foot { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 4px 2px 16px; }
+    .result-foot details { flex: 1; margin-top: 0; }
     .status-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; min-height: 30px; }
     .status-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: #c4c9d2; flex-shrink: 0; }
@@ -121,7 +123,7 @@
     /* iPhone/iPad tự phóng to khi ô nhập có chữ nhỏ hơn 16px: dùng 16px trên màn hình cảm ứng/nhỏ */
     @media (max-width: 1024px), (pointer: coarse) {
       input[type="text"], input[type="password"], textarea, select { font-size: 16px; }
-      .result textarea { font-size: 16px; }
+      .fulltext, .summary-body { font-size: 16px; }
     }
     #logoutBtn { white-space: nowrap; }
     @media (max-width: 480px) {
@@ -204,8 +206,11 @@
     #statusText { color: var(--muted); font-size: 13.5px; }
     .progress-bar { height: 6px; background: #eef0f3; border-radius: 99px; overflow: hidden; }
     .progress-fill { height: 100%; width: 0%; background: var(--primary); transition: width .3s; }
-    .result { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); margin-bottom: 16px; overflow: hidden; }
-    .result-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: #fafbfc; border-bottom: 1px solid var(--border); }
+    .result { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); margin-bottom: 16px; }
+    /* Đầu thẻ (tên, nút, tab, thanh nghe) dính trên cùng khi cuộn: chỉ còn 1 thanh cuộn của trang */
+    .result-sticky { position: sticky; top: 0; z-index: 6; background: var(--card); border-radius: var(--radius) var(--radius) 0 0; box-shadow: 0 1px 0 var(--border); }
+    .result-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: #fafbfc; border-bottom: 1px solid var(--border); border-radius: var(--radius) var(--radius) 0 0; }
+    .fulltext { padding: 16px 18px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.7; color: #344054; }
     .result-name { flex: 1; font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .result textarea { border: none; border-radius: 0; min-height: 380px; font-size: 13.5px; line-height: 1.6; box-shadow: none; }
     .tabs { display: flex; gap: 4px; padding: 8px 12px 0; border-bottom: 1px solid var(--border); background: #fafbfc; }
@@ -221,7 +226,7 @@
     .seek::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: #fff; border: 2px solid var(--primary); }
     .speakable .sen { cursor: pointer; border-radius: 4px; transition: background .15s; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
     .speakable .sen:hover { background: #eef3ff; }
-    .speakable .sen.reading { background: #fff3bf; box-shadow: 0 0 0 2px #fff3bf; }
+    .speakable .sen.reading { background: #fff3bf; box-shadow: 0 0 0 2px #fff3bf; transition: none; }
     .seek-pos { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; }
     .btn-play { display: inline-flex; align-items: center; gap: 8px; background: var(--primary); color: #fff; border-radius: 99px; padding: 7px 16px 7px 12px; font-size: 13.5px; }
     .btn-play:hover { background: var(--primary-hover); }
@@ -234,7 +239,8 @@
     .tabs button.busy::after { content: ""; display: inline-block; width: 10px; height: 10px; margin-left: 6px; vertical-align: -1px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
     .tabs button:hover:not(.active) { color: var(--text); }
-    .summary-body { padding: 16px 18px; font-size: 14px; line-height: 1.7; max-height: 640px; overflow-y: auto; }
+    .summary-body { padding: 18px 20px 22px; font-size: 15px; line-height: 1.8; }
+    .summary-body li { margin: 6px 0; }
     .summary-body h3 { font-size: 14px; margin: 14px 0 4px; }
     .summary-body h3:first-child { margin-top: 0; }
     .summary-body ul { margin: 4px 0; padding-left: 20px; }
@@ -250,7 +256,7 @@
       .tabs { overflow-x: auto; scrollbar-width: none; }
       .tabs button { white-space: nowrap; flex-shrink: 0; }
       .player { gap: 8px; }
-      .status-card { position: static; }
+      .result-sticky { top: 0; }
     }
   </style>
 </head>
@@ -394,7 +400,7 @@
       <!-- ===== Cột phải: tiến độ & kết quả ===== -->
       <main class="main" id="mainPane">
         <div class="main-inner">
-          <div class="card status-card">
+          <div class="card status-card" id="statusCard">
             <div class="status-row">
               <div class="status-left">
                 <span id="statusDot" class="dot"></span>
@@ -403,14 +409,9 @@
               <span class="row">
                 <button id="cancelBtn" class="btn-ghost btn-sm btn-danger" type="button" hidden onclick="cancelJob()">Huỷ</button>
                 <button id="retryBtn" class="btn-primary btn-sm" type="button" hidden onclick="retryJob(currentJobId)">Chạy lại</button>
-                <button id="zipBtn" class="btn-ghost btn-sm" type="button" hidden onclick="downloadZip()">Tải tất cả (.zip)</button>
               </span>
             </div>
             <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
-            <details class="more">
-              <summary>Nhật ký chi tiết</summary>
-              <div id="logBox" class="logbox">Chưa có tiến trình nào.</div>
-            </details>
           </div>
 
           <div id="queueCard" class="card queue-card" hidden>
@@ -427,6 +428,13 @@
             Chọn tệp hoặc dán link, rồi bấm “Bắt đầu chuyển đổi”.
           </div>
           <div id="previewBox"></div>
+          <div class="result-foot" id="resultFoot" hidden>
+            <details class="more" id="logDetails">
+              <summary>Nhật ký chi tiết</summary>
+              <div id="logBox" class="logbox">Chưa có tiến trình nào.</div>
+            </details>
+            <button id="zipBtn" class="btn-ghost btn-sm" type="button" hidden onclick="downloadZip()">Tải tất cả (.zip)</button>
+          </div>
         </div>
       </main>
     </div>
@@ -791,7 +799,11 @@
       const inline = t => escapeHtml(t).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
       const plain = t => t.replace(/\[\d{1,2}:\d{2}(:\d{2})?\]/g, "").replace(/\*\*|__|`/g, "").trim();
       const sentences = (raw, tail) => {
-        const parts = raw.match(/[^.!?…;:]+[.!?…;:]*/g) || [raw];
+        // Không cắt câu bên trong **chữ đậm**: thay tạm bằng ký hiệu rồi khôi phục
+        const bolds = [];
+        const prot = raw.replace(/\*\*(.+?)\*\*/g, (_, b) => `\u0001${bolds.push(b) - 1}\u0002`);
+        const restore = t => t.replace(/\u0001(\d+)\u0002/g, (_, i) => `**${bolds[+i]}**`);
+        const parts = (prot.match(/[^.!?…;:]+[.!?…;:]*/g) || [prot]).map(restore);
         const merged = [];
         let buf = "";
         for (const sen of parts) {
@@ -903,6 +915,8 @@
       }
 
       const state = { tab: "full", content: { full: text } };
+      const sticky = document.createElement("div");
+      sticky.className = "result-sticky";
       const tasks = [];
       const tabs = document.createElement("div");
       tabs.className = "tabs";
@@ -912,9 +926,9 @@
       const note = document.createElement("div");
       note.className = "summary-note";
 
-      const ta = document.createElement("textarea");
-      ta.readOnly = true;
-      ta.value = text;
+      const ta = document.createElement("div");
+      ta.className = "fulltext";
+      ta.textContent = text;
       panes.full = ta;
 
       // Thanh nghe: nút Nghe, lùi/tới từng câu, thanh kéo vị trí, tốc độ
@@ -946,8 +960,14 @@
         if (!el) return;
         el.classList.add("reading");
         if (playing()) {
-          const pr = pane.getBoundingClientRect(), er = el.getBoundingClientRect();
-          if (er.top < pr.top || er.bottom > pr.bottom) pane.scrollTop += er.top - pr.top - pr.height / 3;
+          // Cuộn trang để câu đang đọc nằm dưới thanh điều khiển (không bị che)
+          const topEdge = sticky.getBoundingClientRect().bottom + 8;
+          const er = el.getBoundingClientRect();
+          if (er.top < topEdge || er.bottom > window.innerHeight - 24) {
+            const scroller = window.innerWidth > 900 ? $("mainPane") : document.scrollingElement;
+            const space = window.innerHeight - topEdge;
+            scroller.scrollBy({ top: er.top - topEdge - Math.max(24, space / 4), behavior: "smooth" });
+          }
         }
       };
       const playing = () => TTS.btn === ttsBtn;
@@ -1111,7 +1131,7 @@
           const val = state.content[state.tab] || "";
           const helper = document.createElement("textarea");
           helper.value = val;
-          copyText(val, state.tab === "full" ? ta : helper, copyBtn);
+          copyText(val, helper, copyBtn);
         };
         head.appendChild(copyBtn);
       }
@@ -1121,10 +1141,11 @@
       dlBtn.onclick = () => secureDownload(url, fname);
       head.appendChild(dlBtn);
 
-      card.appendChild(head);
+      sticky.appendChild(head);
+      card.appendChild(sticky);
       if (text) {
-        card.append(tabs);
-        if (SUMMARY_ON) card.append(player);
+        sticky.append(tabs);
+        if (SUMMARY_ON) sticky.append(player);
         card.append(...Object.values(panes), note);
         setTab(state.content.sum ? "sum" : state.content.tr ? "tr" : "full");
       }
@@ -1165,7 +1186,7 @@
     function setDot(state) { $("statusDot").className = "dot" + (state ? " " + state : ""); }
     function setRunning(on) {
       if (!on) jobFinished = true;
-      if (on) { setDot("running"); $("emptyState").hidden = true; }
+      if (on) { setDot("running"); $("emptyState").hidden = true; $("statusCard").hidden = false; }
       else if ($("statusDot").classList.contains("running")) setDot("");
       const btn = $("convertBtn");
       btn.disabled = on;
@@ -1180,6 +1201,8 @@
       fileIdx = 1; fileTotal = 1;
       $("zipBtn").hidden = true;
       $("retryBtn").hidden = true;
+      $("statusCard").hidden = false;
+      $("resultFoot").hidden = false;
       $("previewBox").innerHTML = "";
       $("logBox").textContent = msg;
       $("progressFill").style.width = "6%";
@@ -1187,6 +1210,7 @@
     }
     function showEmpty() {
       $("emptyState").hidden = false;
+      $("resultFoot").hidden = true;
       $("progressFill").style.width = "0%";
       setDot("");
     }
@@ -1243,6 +1267,7 @@
         currentJobId = ev.job_id;
         setRunning(false);
         setDot("done");
+        $("statusCard").hidden = !!(ev.files && ev.files.length);  // xong: nhường chỗ cho kết quả
         refreshJobs();
         if (ev.files && ev.files.length > 0) {
           setStatus(`Hoàn tất · ${ev.files.length} tệp`);
