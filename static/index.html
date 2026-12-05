@@ -242,6 +242,8 @@
     .orig-view .seg:hover { background: #eef3ff; }
     .orig-view .seg.reading { background: #fff3bf; box-shadow: 0 0 0 2px #fff3bf; }
     .result.active-card { border-color: #c7d7fe; }
+    .toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 20px); background: #101828; color: #fff; padding: 10px 18px; border-radius: 10px; font-size: 14px; box-shadow: 0 8px 24px rgba(16,24,40,.25); opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; z-index: 60; }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
     .rate-btn { flex-shrink: 0; min-width: 48px; padding: 5px 8px; border-radius: 99px; border: 1px solid #dbe5ff; background: #fff; color: var(--primary); font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
     .rate-btn:hover { background: var(--primary-soft); }
     .player-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1672,8 +1674,10 @@
       if (on) { setDot("running"); $("emptyState").hidden = true; $("statusCard").hidden = false; }
       else if ($("statusDot").classList.contains("running")) setDot("");
       const btn = $("convertBtn");
-      btn.disabled = on;
-      btn.textContent = on ? "Đang xử lý..." : "Bắt đầu chuyển đổi";
+      if (!enqueueBusy) {
+        btn.disabled = false;  // đang chạy vẫn cho thêm link / tệp khác vào hàng đợi
+        btn.textContent = on ? "＋ Thêm vào hàng đợi" : "Bắt đầu chuyển đổi";
+      }
       $("cancelBtn").hidden = !on;
       $("cancelBtn").disabled = false;
       $("cancelBtn").textContent = "Huỷ";
@@ -2016,12 +2020,16 @@
       else resumeJob();
     });
 
-    async function startConvert() {
-      if (!pickedFiles.length && !$("urlList").value.trim()) {
-        return alert("Hãy chọn tệp hoặc dán link trước khi chuyển đổi.");
-      }
-      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
-      resumeToken++;
+    let enqueueBusy = false;
+    function toast(msg, ms = 3500) {
+      let t = $("toast");
+      if (!t) { t = document.createElement("div"); t.id = "toast"; t.className = "toast"; document.body.appendChild(t); }
+      t.textContent = msg;
+      t.classList.add("show");
+      clearTimeout(t._h);
+      t._h = setTimeout(() => t.classList.remove("show"), ms);
+    }
+    function buildForm() {
       const fd = new FormData();
       pickedFiles.forEach(f => fd.append("files", f));
       fd.append("urls", $("urlList").value);
@@ -2032,6 +2040,54 @@
       fd.append("include_timestamps", $("includeTimestamps").checked);
       fd.append("include_frontmatter", $("includeFrontmatter").checked);
       fd.append("max_items", $("scanLimit").value);
+      return fd;
+    }
+    // Đang có tiến trình hiển thị: gửi thêm vào hàng đợi nhưng vẫn giữ màn hình hiện tại
+    async function enqueueOnly() {
+      const btn = $("convertBtn");
+      enqueueBusy = true;
+      btn.disabled = true;
+      btn.textContent = pickedFiles.length ? "Đang tải tệp lên..." : "Đang thêm...";
+      const ctrl = new AbortController();
+      try {
+        const res = await fetch("/api/convert-stream", { method: "POST", headers: authHeaders(), body: buildForm(), signal: ctrl.signal });
+        if (handleAuthFail(res)) return;
+        if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || `Lỗi máy chủ (${res.status})`); }
+        // Chỉ cần đọc tới khi máy chủ nhận lượt mới (tệp đã tải lên xong), rồi ngắt — máy chủ vẫn xử lý
+        const reader = res.body.getReader();
+        const dec = new TextDecoder("utf-8");
+        let buf = "", pos = 0;
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const m = buf.match(/"position":\s*(\d+)/);
+          if (m) { pos = +m[1]; break; }
+          if (/"type":\s*"started"/.test(buf)) break;
+        }
+        ctrl.abort();
+        toast(pos ? `Đã thêm vào hàng đợi · vị trí thứ ${pos}` : "Đã thêm vào hàng đợi");
+        $("urlList").value = "";
+        pickedFiles = [];
+        renderPickedFiles();
+        refreshJobs();
+      } catch (err) {
+        if (err.name !== "AbortError") alert("Không thêm được: " + err.message);
+      } finally {
+        enqueueBusy = false;
+        setRunning(!jobFinished);
+      }
+    }
+
+    async function startConvert() {
+      if (!pickedFiles.length && !$("urlList").value.trim()) {
+        return alert("Hãy chọn tệp hoặc dán link trước khi chuyển đổi.");
+      }
+      if (enqueueBusy) return;
+      if (currentJobId && !jobFinished) return enqueueOnly();
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+      resumeToken++;
+      const fd = buildForm();
 
       saveJob("");
       sumCacheClear();
