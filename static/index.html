@@ -269,6 +269,14 @@
               <label><input type="checkbox" id="preferCaptions" /> Dùng phụ đề YouTube nếu có</label>
               <label class="ai-opt" hidden><input type="checkbox" id="autoSummary" checked /> Tự động tóm tắt ý chính khi xong</label>
               <label class="ai-opt" hidden><input type="checkbox" id="autoTranslate" checked /> Tự động dịch sang tiếng Việt nếu là ngoại ngữ</label>
+              <label class="ai-opt" hidden>Tốc độ đọc
+                <select id="ttsRate" style="width:auto; padding:4px 28px 4px 8px; font-size:13px;">
+                  <option value="0.9">Chậm</option>
+                  <option value="1" selected>Bình thường</option>
+                  <option value="1.2">Nhanh</option>
+                  <option value="1.4">Rất nhanh</option>
+                </select>
+              </label>
             </div>
             <div class="opts-foot">
               <span class="hint">Tự lưu trên trình duyệt này</span>
@@ -440,7 +448,7 @@
     }
     /* ---------- Lưu tuỳ chọn trên trình duyệt ---------- */
     const SETTINGS_KEY = "m2m_settings";
-    const SETTING_IDS = ["outputFormat", "language", "whisperModel", "scanLimit", "includeFrontmatter", "includeTimestamps", "preferCaptions", "autoSummary", "autoTranslate"];
+    const SETTING_IDS = ["outputFormat", "language", "whisperModel", "scanLimit", "includeFrontmatter", "includeTimestamps", "preferCaptions", "autoSummary", "autoTranslate", "ttsRate"];
     const DEFAULTS = {};
     SETTING_IDS.forEach(id => { const el = $(id); DEFAULTS[id] = el.type === "checkbox" ? el.checked : el.value; });
 
@@ -607,6 +615,57 @@
       try { Object.keys(st).filter(k => k.startsWith(SUM_PREFIX)).forEach(k => st.removeItem(k)); } catch (_) {}
     }
 
+    /* ---------- Đọc to bằng giọng tiếng Việt của trình duyệt ---------- */
+    const TTS = { btn: null };
+    function viVoice() {
+      if (!("speechSynthesis" in window)) return null;
+      const vs = speechSynthesis.getVoices().filter(v => /^vi/i.test(v.lang));
+      return vs.find(v => /natural|online/i.test(v.name)) || vs.find(v => v.localService) || vs[0] || null;
+    }
+    if ("speechSynthesis" in window) { speechSynthesis.getVoices(); speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices(); }
+    function mdToSpeech(md) {
+      return md.replace(/^---\n[\s\S]*?\n---\n/, "")
+        .replace(/\[\d{1,2}:\d{2}(:\d{2})?\]/g, "")
+        .replace(/^#{1,6}\s+(.*)$/gm, "$1.")
+        .replace(/^\s*(?:[-*•]|\d+[.)])\s+/gm, "")
+        .replace(/\*\*|__|`/g, "");
+    }
+    function speechChunks(text) {
+      const out = [];
+      for (const para of text.split(/\n+/)) {
+        const sentences = para.match(/[^.!?…;:]+[.!?…;:]*/g) || [];
+        let buf = "";
+        for (const sen of sentences) {
+          if ((buf + sen).length > 180 && buf) { out.push(buf.trim()); buf = ""; }
+          buf += sen;
+        }
+        if (buf.trim()) out.push(buf.trim());
+      }
+      return out.filter(c => /\p{L}/u.test(c));
+    }
+    function stopSpeech() {
+      if ("speechSynthesis" in window) speechSynthesis.cancel();
+      if (TTS.btn) { TTS.btn.textContent = "🔊 Nghe"; TTS.btn = null; }
+    }
+    function speak(md, btn) {
+      if (TTS.btn === btn) return stopSpeech();
+      stopSpeech();
+      const voice = viVoice();
+      if (!voice) return alert("Trình duyệt này chưa có giọng đọc tiếng Việt. Hãy dùng Microsoft Edge (Windows/Mac) hoặc Safari trên iPad/iPhone.");
+      const chunks = speechChunks(mdToSpeech(md));
+      if (!chunks.length) return;
+      const rate = parseFloat($("ttsRate").value) || 1;
+      TTS.btn = btn;
+      btn.textContent = "⏹ Dừng đọc";
+      chunks.forEach((c, i) => {
+        const u = new SpeechSynthesisUtterance(c);
+        u.voice = voice; u.lang = voice.lang; u.rate = rate;
+        if (i === chunks.length - 1) u.onend = () => { if (TTS.btn === btn) stopSpeech(); };
+        u.onerror = () => { if (TTS.btn === btn) stopSpeech(); };
+        speechSynthesis.speak(u);
+      });
+    }
+
     // Nhận biết văn bản tiếng Việt qua tỉ lệ chữ có dấu tiếng Việt
     function isVietnamese(text) {
       const body = text.replace(/^---\n[\s\S]*?\n---\n/, "");
@@ -650,11 +709,23 @@
       ta.value = text;
       panes.full = ta;
 
+      const ttsBtn = document.createElement("button");
+      ttsBtn.className = "btn-ghost btn-sm";
+      ttsBtn.textContent = "🔊 Nghe";
+      ttsBtn.hidden = true;
+      ttsBtn.onclick = () => speak(state.content[state.tab] || "", ttsBtn);
+      const updateTts = () => {
+        const ok = (state.tab === "sum" || state.tab === "tr") && !!state.content[state.tab];
+        ttsBtn.hidden = !ok;
+        if (!ok && TTS.btn === ttsBtn) stopSpeech();
+      };
       const setTab = t => {
+        if (TTS.btn === ttsBtn && t !== state.tab) stopSpeech();
         state.tab = t;
         for (const k in tabBtns) tabBtns[k].classList.toggle("active", k === t);
         for (const k in panes) panes[k].hidden = k !== t;
         note.hidden = t !== "sum" || !note.textContent;
+        updateTts();
       };
       const addTab = (key, label) => {
         const b = document.createElement("button");
@@ -681,6 +752,7 @@
           if (onDone) onDone(data);
           tabs.hidden = false;
           btn.textContent = btnAgain;
+          updateTts();
         };
         const setMsg = msg => {
           if (render) { pane.innerHTML = ""; const p = document.createElement("p"); p.className = "hint"; p.textContent = msg; pane.appendChild(p); }
@@ -736,6 +808,7 @@
         if (runSum) tasks.unshift(() => runSum(true, true));
       }
 
+      if (text && SUMMARY_ON) head.insertBefore(ttsBtn, head.children[1] || null);
       if (text) {
         const copyBtn = document.createElement("button");
         copyBtn.className = "btn-primary btn-sm";
@@ -942,6 +1015,7 @@
 
       saveJob("");
       sumCacheClear();
+      stopSpeech();
       resetResultArea("Đang kết nối máy chủ...");
       setRunning(true);
       jobFinished = false;
