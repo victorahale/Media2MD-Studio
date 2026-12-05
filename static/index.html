@@ -83,6 +83,20 @@
     .job-bar div { height: 100%; background: var(--primary); }
     .job-act { display: flex; align-items: flex-start; gap: 4px; }
     .job-act button { padding: 4px 8px; font-size: 12px; }
+    .drawer-search { padding: 12px 18px; border-bottom: 1px solid var(--border); }
+    .drawer-search input { padding: 8px 12px; }
+    .queue-card { margin-bottom: 16px; overflow: hidden; }
+    .queue-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+    .queue-head strong { font-size: 14px; }
+    .queue-card .job { padding: 10px 16px; }
+    .queue-card .job:last-child { border-bottom: none; }
+    .job-num { width: 22px; height: 22px; border-radius: 50%; background: #fef3c7; color: #b45309; font-size: 12px; font-weight: 700; display: grid; place-items: center; flex-shrink: 0; }
+    .job-num.run { background: var(--primary-soft); color: var(--primary); }
+    .chip-st { display: inline-block; font-size: 11.5px; font-weight: 600; border-radius: 99px; padding: 1px 8px; margin-right: 6px; }
+    .chip-st.done { background: #dcfce7; color: #15803d; }
+    .chip-st.error { background: var(--danger-soft); color: var(--danger); }
+    .chip-st.cancelled { background: #f2f4f7; color: var(--muted); }
+    .job-mine { font-size: 11px; font-weight: 600; color: var(--primary); margin-left: 6px; }
     @media (max-width: 480px) { .jobs-btn span:not(.badge) { display: none; } }
     @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
     .empty-state { text-align: center; color: var(--muted); padding: 64px 20px; }
@@ -269,8 +283,8 @@
         </div>
         <div class="spacer"></div>
         <button class="btn-ghost btn-sm jobs-btn" id="jobsBtn" type="button" onclick="openJobs()">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
-          <span>Tiến trình</span><span class="badge" id="jobsBadge" hidden>0</span>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+          <span>Lịch sử</span><span class="badge" id="jobsBadge" hidden title="Đang xử lý">0</span>
         </button>
         <button class="btn-ghost btn-sm" id="logoutBtn" hidden onclick="logout()">Đăng xuất</button>
       </div>
@@ -397,6 +411,14 @@
             </details>
           </div>
 
+          <div id="queueCard" class="card queue-card" hidden>
+            <div class="queue-head">
+              <strong>Hàng đợi xử lý</strong>
+              <span class="hint" id="queueSub">Máy chủ xử lý lần lượt từng video</span>
+            </div>
+            <div id="queueList"></div>
+          </div>
+
           <div id="emptyState" class="empty-state">
             <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg>
             <strong>Chưa có kết quả</strong>
@@ -410,15 +432,18 @@
 
   <!-- ===== Ngăn kéo: Tiến trình & lịch sử (dùng chung cho mọi người) ===== -->
   <div id="jobsBackdrop" class="drawer-backdrop" hidden onclick="closeJobs()"></div>
-  <aside id="jobsDrawer" class="drawer" hidden aria-label="Tiến trình">
+  <aside id="jobsDrawer" class="drawer" hidden aria-label="Lịch sử chuyển đổi">
     <div class="drawer-head">
       <div>
-        <strong>Tiến trình</strong>
-        <div class="hint" id="jobsSub">Mọi người dùng chung · chạy lần lượt từng video</div>
+        <strong>Lịch sử chuyển đổi</strong>
+        <div class="hint" id="jobsSub">Dùng chung cho mọi người</div>
       </div>
       <button class="btn-icon" type="button" onclick="closeJobs()" aria-label="Đóng">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
       </button>
+    </div>
+    <div class="drawer-search">
+      <input id="jobsSearch" type="text" placeholder="Tìm theo tên video..." autocomplete="off" />
     </div>
     <div class="drawer-body" id="jobsList"><div class="hint" style="padding:16px;">Đang tải...</div></div>
   </aside>
@@ -1180,6 +1205,7 @@
       if (ev.type === "job") {
         currentJobId = ev.job_id;
         saveJob(ev.job_id);
+        setTimeout(refreshJobs, 300);
       } else if (ev.type === "queued") {
         setDot("waiting");
         setStatus(ev.message);
@@ -1247,24 +1273,52 @@
       sec = Math.max(0, Math.round(sec));
       return sec < 60 ? `${sec} giây` : `${Math.floor(sec / 60)} phút ${sec % 60 ? (sec % 60) + " giây" : ""}`.trim();
     }
-    function jobRow(j) {
+    function clock(ts) { const d = new Date(ts * 1000); return d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }); }
+    function dayLabel(ts) {
+      const d = new Date(ts * 1000), today = new Date();
+      const k = x => x.toDateString();
+      const y = new Date(); y.setDate(today.getDate() - 1);
+      if (k(d) === k(today)) return "Hôm nay";
+      if (k(d) === k(y)) return "Hôm qua";
+      return d.toLocaleDateString("vi-VN", { weekday: "long", day: "2-digit", month: "2-digit" });
+    }
+    // compact = dùng trong thẻ Hàng đợi ở cột kết quả
+    function jobRow(j, compact = false) {
       const row = document.createElement("div");
       row.className = "job" + (j.job_id === currentJobId ? " current" : "");
-      const dot = document.createElement("span");
-      dot.className = "dot " + ({ running: "running", queued: "waiting", done: "done", error: "error" }[j.status] || "");
+      const active = j.status === "running" || j.status === "queued";
+      let lead;
+      if (active) {
+        lead = document.createElement("span");
+        lead.className = "job-num" + (j.status === "running" ? " run" : "");
+        lead.innerHTML = j.status === "running" ? '<svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5Z"/></svg>' : String(j.position || "?");
+        lead.title = j.status === "running" ? "Đang chạy" : `Vị trí thứ ${j.position}`;
+      } else {
+        lead = document.createElement("span");
+        lead.className = "dot " + ({ done: "done", error: "error" }[j.status] || "");
+      }
       const main = document.createElement("div");
       main.className = "job-main";
       const t = document.createElement("div");
       t.className = "job-title";
       t.textContent = j.title || j.job_id;
       t.title = j.title || "";
+      if (j.job_id === currentJobId) { const m = document.createElement("span"); m.className = "job-mine"; m.textContent = "• đang xem"; t.appendChild(m); }
       const sub = document.createElement("div");
       sub.className = "job-sub";
       if (j.status === "running") sub.textContent = j.message || "Đang xử lý...";
-      else if (j.status === "queued") sub.textContent = `Đang chờ · vị trí thứ ${j.position || "?"}`;
-      else if (j.status === "done") sub.textContent = `Xong ${ago(j.finished_at)} · ${j.file_count} tệp` + (j.started_at ? ` · mất ${fmtDur(j.finished_at - j.started_at)}` : "");
-      else if (j.status === "cancelled") sub.textContent = `Đã huỷ · ${ago(j.finished_at || j.created_at)}`;
-      else sub.textContent = j.message || "Lỗi";
+      else if (j.status === "queued") sub.textContent = `Đang chờ · gửi lúc ${clock(j.created_at)}`;
+      else {
+        const chip = document.createElement("span");
+        chip.className = "chip-st " + j.status;
+        chip.textContent = { done: "Xong", error: "Lỗi", cancelled: "Đã huỷ" }[j.status] || j.status;
+        sub.appendChild(chip);
+        let info = clock(j.finished_at || j.created_at);
+        if (j.status === "done") info += ` · ${j.file_count} tệp` + (j.started_at ? ` · mất ${fmtDur(j.finished_at - j.started_at)}` : "");
+        else if (j.status === "error" && j.message) info += ` · ${j.message}`;
+        sub.appendChild(document.createTextNode(info));
+        sub.title = sub.textContent;
+      }
       main.append(t, sub);
       if (j.status === "running") {
         const bar = document.createElement("div");
@@ -1275,40 +1329,60 @@
       const act = document.createElement("div");
       act.className = "job-act";
       const mk = (label, cls, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn-ghost btn-sm " + cls; b.textContent = label; b.onclick = e => { e.stopPropagation(); fn(); }; act.appendChild(b); };
-      if (j.status === "running" || j.status === "queued") mk("Huỷ", "btn-danger", () => cancelJobById(j.job_id));
-      else mk("Xoá", "", () => deleteJob(j.job_id, j.title));
+      if (active) mk("Huỷ", "btn-danger", () => cancelJobById(j.job_id));
+      else if (!compact) mk("Xoá", "", () => deleteJob(j.job_id, j.title));
       row.onclick = () => openJob(j.job_id);
-      row.append(dot, main, act);
+      row.append(lead, main, act);
       return row;
     }
+    let lastJobs = [], hasActive = false;
+    function renderHistory() {
+      const list = $("jobsList");
+      const q = ($("jobsSearch").value || "").trim().toLowerCase();
+      const jobs = lastJobs.filter(j => !q || (j.title || "").toLowerCase().includes(q));
+      list.innerHTML = "";
+      const active = jobs.filter(j => j.status === "running" || j.status === "queued");
+      const done = jobs.filter(j => !active.includes(j));
+      const addGroup = name => { const g = document.createElement("div"); g.className = "job-group"; g.textContent = name; list.appendChild(g); };
+      if (active.length) { addGroup("Đang xử lý"); active.forEach(j => list.appendChild(jobRow(j))); }
+      let day = "";
+      for (const j of done) {
+        const d = dayLabel(j.finished_at || j.created_at);
+        if (d !== day) { day = d; addGroup(d); }
+        list.appendChild(jobRow(j));
+      }
+      if (!jobs.length) list.innerHTML = `<div class="hint" style="padding:16px 18px;">${q ? "Không tìm thấy video phù hợp." : "Chưa có lượt chuyển đổi nào."}</div>`;
+    }
+    $("jobsSearch").addEventListener("input", renderHistory);
     async function refreshJobs() {
       try {
         const res = await fetch("/api/jobs", { headers: authHeaders() });
         if (res.status === 401) return;
         const data = await res.json();
-        const jobs = data.jobs || [];
-        const active = jobs.filter(j => j.status === "running" || j.status === "queued");
+        lastJobs = data.jobs || [];
+        const active = lastJobs.filter(j => j.status === "running" || j.status === "queued");
+        hasActive = active.length > 0;
         $("jobsBadge").hidden = !active.length;
         $("jobsBadge").textContent = active.length;
-        $("jobsSub").textContent = `Mọi người dùng chung · chạy lần lượt · lưu ${data.retention_days} ngày`;
-        if ($("jobsDrawer").hidden) return;
-        const list = $("jobsList");
-        list.innerHTML = "";
-        const groups = [["Đang chạy & đang chờ", active], ["Lịch sử", jobs.filter(j => !active.includes(j))]];
-        for (const [name, arr] of groups) {
-          if (!arr.length) continue;
-          const g = document.createElement("div");
-          g.className = "job-group";
-          g.textContent = name;
-          list.appendChild(g);
-          arr.forEach(j => list.appendChild(jobRow(j)));
+        $("jobsSub").textContent = `Dùng chung cho mọi người · tự xoá sau ${data.retention_days} ngày`;
+        // Thẻ Hàng đợi: hiện khi có nhiều lượt cùng lúc, hoặc máy đang bận với lượt của người khác
+        const mineActive = active.some(j => j.job_id === currentJobId);
+        const showQueue = active.length >= 2 || (active.length >= 1 && !mineActive);
+        $("queueCard").hidden = !showQueue;
+        if (showQueue) {
+          const ql = $("queueList");
+          ql.innerHTML = "";
+          active.forEach(j => ql.appendChild(jobRow(j, true)));
+          const waiting = active.filter(j => j.status === "queued").length;
+          $("queueSub").textContent = waiting ? `1 đang chạy · ${waiting} đang chờ · xử lý lần lượt` : "Máy chủ đang bận · xử lý lần lượt từng video";
         }
-        if (!jobs.length) list.innerHTML = '<div class="hint" style="padding:16px 18px;">Chưa có tiến trình nào.</div>';
+        if (!$("jobsDrawer").hidden) renderHistory();
       } catch (_) {}
     }
     function scheduleJobs() {
       clearTimeout(jobsTimer);
-      jobsTimer = setTimeout(async () => { await refreshJobs(); scheduleJobs(); }, $("jobsDrawer").hidden ? 20000 : 4000);
+      const fast = !$("jobsDrawer").hidden || hasActive;
+      jobsTimer = setTimeout(async () => { await refreshJobs(); scheduleJobs(); }, fast ? 4000 : 20000);
     }
     function openJobs() { $("jobsDrawer").hidden = false; $("jobsBackdrop").hidden = false; refreshJobs(); scheduleJobs(); }
     function closeJobs() { $("jobsDrawer").hidden = true; $("jobsBackdrop").hidden = true; scheduleJobs(); }
