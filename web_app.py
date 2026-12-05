@@ -595,6 +595,102 @@ def tts(
     return {"url": f"/api/jobs/{req.job_id}/ai-audio/{quote(rel)}?exp={exp}&sig={_media_sig(req.job_id, 'ai/' + rel, exp)}"}
 
 
+class TtsSummaryRequest(BaseModel):
+    job_id: str
+    chunks: list[str]
+
+
+_TTS_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _to_pcm24k(wav_bytes: bytes) -> bytes:
+    """Chuẩn hoá âm thanh về PCM 16-bit, 24 kHz, 1 kênh (để nối các đoạn)."""
+    r = subprocess.run([cc._resolve_ffmpeg_bin(), "-loglevel", "error", "-i", "pipe:0", "-f", "s16le", "-ac", "1", "-ar", "24000", "pipe:1"],
+                       input=wav_bytes, capture_output=True, check=True, timeout=300)
+    return r.stdout
+
+
+@app.post("/api/tts-summary")
+def tts_summary(
+    req: TtsSummaryRequest,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Tạo TRỌN giọng AI cho bản tóm tắt thành 1 tệp âm thanh liền mạch + mốc thời gian từng câu."""
+    _verify_password(x_app_password)
+    if not TTS_ENABLED:
+        raise HTTPException(status_code=400, detail="Chưa bật giọng AI.")
+    chunks = [" ".join(c.split()) for c in (req.chunks or []) if c and c.strip()][:5000]
+    if not chunks:
+        raise HTTPException(status_code=400, detail="Không có nội dung để đọc.")
+    with JOBS_LOCK:
+        job = JOBS.get(req.job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình.")
+    import hashlib
+    import wave
+    key = hashlib.sha1(f"{TTS_MODEL}|{TTS_VOICE}|{TTS_STYLE}|" .encode("utf-8") + "\n".join(chunks).encode("utf-8")).hexdigest()[:20]
+    tts_dir = job.work_dir / "ai" / "tts"
+    tts_dir.mkdir(parents=True, exist_ok=True)
+    audio_path, meta_path = tts_dir / f"sum_{key}.m4a", tts_dir / f"sum_{key}.json"
+    lock = _TTS_LOCKS.setdefault(key, threading.Lock())
+    with lock:  # nhiều người bấm cùng lúc chỉ tạo 1 lần
+        if not (audio_path.exists() and meta_path.exists()):
+            # Gom câu thành đoạn ~900 ký tự (ít lượt gọi), mỗi đoạn lưu riêng để lỗi giữa chừng thì làm tiếp
+            batches: list[list[int]] = []
+            cur: list[int] = []
+            size = 0
+            for i, c in enumerate(chunks):
+                if cur and size + len(c) > 900:
+                    batches.append(cur)
+                    cur, size = [], 0
+                cur.append(i)
+                size += len(c) + 1
+            if cur:
+                batches.append(cur)
+            gap = b"\x00\x00" * int(24000 * 0.3)  # nghỉ 0,3 giây giữa các đoạn
+            pcm_all = bytearray()
+            marks = [0.0] * len(chunks)
+            for bi, idxs in enumerate(batches):
+                text = " ".join(chunks[i] for i in idxs)
+                part = tts_dir / f"sum_{key}_{bi}.pcm"
+                if not part.exists():
+                    for attempt in range(3):
+                        try:
+                            part.write_bytes(_to_pcm24k(_gemini_tts_wav(text)))
+                            break
+                        except HTTPException as exc:
+                            if attempt == 2 or "429" not in str(exc.detail):
+                                raise
+                            time.sleep(10 * (attempt + 1))  # chạm giới hạn theo phút: chờ 10s, 20s rồi thử lại
+                pcm = part.read_bytes()
+                start = len(pcm_all) / 2 / 24000
+                dur = len(pcm) / 2 / 24000
+                total_chars = sum(len(chunks[i]) + 1 for i in idxs)
+                acc = 0
+                for i in idxs:
+                    marks[i] = round(start + dur * acc / total_chars, 2)
+                    acc += len(chunks[i]) + 1
+                pcm_all += pcm + gap
+            wav_tmp = tts_dir / f"sum_{key}.wav"
+            with wave.open(str(wav_tmp), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(24000)
+                w.writeframes(bytes(pcm_all))
+            subprocess.run([cc._resolve_ffmpeg_bin(), "-y", "-loglevel", "error", "-i", str(wav_tmp), "-ac", "1", "-c:a", "aac",
+                            "-b:a", "64k", "-movflags", "+faststart", str(audio_path)], check=True, capture_output=True, timeout=600)
+            wav_tmp.unlink(missing_ok=True)
+            for f in tts_dir.glob(f"sum_{key}_*.pcm"):
+                f.unlink(missing_ok=True)
+            meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000}), encoding="utf-8")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    rel = f"tts/{audio_path.name}"
+    exp = int(time.time()) + 12 * 3600
+    from urllib.parse import quote
+    return {"url": f"/api/jobs/{req.job_id}/ai-audio/{quote(rel)}?exp={exp}&sig={_media_sig(req.job_id, 'ai/' + rel, exp)}",
+            "marks": meta["marks"], "duration": meta["duration"]}
+
+
 @app.get("/api/jobs/{job_id}/ai-audio/{file_path:path}")
 def ai_audio(job_id: str, file_path: str, exp: int = 0, sig: str = "") -> FileResponse:
     if exp < time.time() or not hmac.compare_digest(sig, _media_sig(job_id, "ai/" + file_path, exp)):

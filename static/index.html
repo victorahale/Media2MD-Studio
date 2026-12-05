@@ -291,6 +291,7 @@
     .seek-pos { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; }
     .btn-play { display: inline-flex; align-items: center; gap: 7px; background: var(--primary); color: #fff; border-radius: 99px; padding: 5px 14px 5px 8px; font-size: 13px; white-space: nowrap; flex-shrink: 0; }
     .btn-play:hover { background: var(--primary-hover); }
+    .btn-play.preparing { opacity: .85; animation: pulse 1.4s infinite; }
     .btn-play.playing { background: #fff; color: var(--primary); border-color: var(--primary); }
     .btn-play .ic { width: 22px; height: 22px; border-radius: 50%; background: rgba(255,255,255,.22); display: grid; place-items: center; }
     .btn-play.playing .ic { background: var(--primary-soft); }
@@ -641,6 +642,7 @@
       SUMMARY_ON = !!cfg.summary_enabled;
       TTS_ON = !!cfg.tts_enabled;
       document.querySelectorAll(".ai-opt").forEach(el => { el.hidden = !SUMMARY_ON; });
+      document.querySelectorAll(".tts-opt").forEach(el => { el.hidden = !TTS_ON; });
       if (cfg.max_upload_mb) {
         $("limitHint").textContent = ` · tối đa ${cfg.max_upload_mb >= 1000 ? (cfg.max_upload_mb / 1000).toFixed(0) + " GB" : cfg.max_upload_mb + " MB"}/tệp`;
       }
@@ -1201,9 +1203,15 @@
       // ===== Chế độ nghe GIỌNG GỐC cho tab Toàn văn (khi máy chủ có lưu âm thanh) =====
       const media = { ok: false, audio: null, segs: [], k: -1, dur: 0 };
       // Chế độ giọng theo từng tab: "orig" (giọng gốc, chỉ Toàn văn) | "tts" (giọng máy) | "ai" (giọng AI)
-      tts.modeByTab = { full: voicePref(), sum: voicePref(), tr: voicePref() };
-      const modesFor = tab => [...(tab === "full" && media.ok ? ["orig"] : []), "tts", ...(TTS_ON ? ["ai"] : [])];
-      const curMode = () => { const ms = modesFor(state.tab), m = tts.modeByTab[state.tab]; return ms.includes(m) ? m : ms[0]; };
+      tts.modeByTab = { full: "orig", sum: TTS_ON ? "ai" : "tts", tr: "tts" };
+      // Giọng máy chỉ còn là phương án dự phòng (khi không có giọng AI / giọng gốc)
+      // Toàn văn: giọng gốc · Tóm tắt: giọng AI · còn lại / dự phòng: giọng máy (chạy ngầm)
+      const modesFor = tab => {
+        if (tab === "sum") return TTS_ON ? ["ai"] : ["tts"];
+        const base = tab === "full" && media.ok ? "orig" : "tts";
+        return TTS_ON ? [base, "ai"] : [base];  // Bản dịch / Toàn văn: giọng AI là lựa chọn thủ công
+      };
+      const curMode = () => { const ms = modesFor(state.tab), m = tts.modeByTab[state.tab]; return ms.includes(m) ? m : (ms.includes("ai") ? "ai" : ms[0]); };
       const modeBtn = document.createElement("button");
       modeBtn.type = "button";
       modeBtn.className = "mode-btn";
@@ -1255,7 +1263,11 @@
         tts.src = "";  // tính lại thanh tua
         updateTts();
       };
-      const setMode = m => { tts.modeByTab[state.tab] = m; if (m !== "orig") { try { localStorage.setItem(VOICE_KEY, m); } catch (_) {} } applyMode(); };
+      const setMode = m => {
+        tts.modeByTab[state.tab] = m;
+        applyMode();
+        if (m === "ai" && state.tab !== "sum" && !aiManualPick()) { tts.modeByTab[state.tab] = modesFor(state.tab)[0]; applyMode(); }
+      };
       modeBtn.onclick = () => { const ms = modesFor(state.tab); setMode(ms[(ms.indexOf(curMode()) + 1) % ms.length]); };
       // Bọc các nút điều khiển: chế độ giọng gốc dùng âm thanh, còn lại dùng giọng máy như cũ
       const ttsToggle = ttsBtn.onclick, prevFn = prevBtn.onclick, nextFn = nextBtn.onclick, seekIn = seek.oninput, seekCh = seek.onchange;
@@ -1343,98 +1355,115 @@
           applyMode();
         } catch (_) {}
       };
-      // ===== GIỌNG AI (Gemini TTS) cho Tóm tắt / Bản dịch / Toàn văn =====
-      const ai = { audio: null, batches: [], key: "", cache: {}, b: -1, want: -1 };
+      // ===== GIỌNG AI: tạo trước TRỌN bài thành 1 tệp âm thanh, bấm là nghe mượt =====
+      // Tóm tắt: tự tạo ngay khi có bản tóm tắt · Bản dịch / Toàn văn: chỉ tạo khi bạn chọn "Giọng AI"
+      const aiStore = {};
+      const aiOf = tab => aiStore[tab] || (aiStore[tab] = { audio: null, marks: [], key: "", state: "idle", promise: null, pending: null, err: "" });
       const isAi = () => TTS_ON && curMode() === "ai" && (tts.chunks || []).length > 0;
-      const aiEnsure = () => {
-        const key = state.tab + "|" + tts.src;
-        if (ai.key === key) return;
-        if (ai.audio) ai.audio.pause();
-        ai.key = key; ai.cache = {}; ai.b = -1; ai.batches = [];
-        let cur = null;
-        tts.chunks.forEach((c, i) => {
-          if (!cur || cur.chars + c.length > 650) { cur = { from: i, to: i, chars: 0, lens: [] }; ai.batches.push(cur); }
-          cur.to = i; cur.chars += c.length + 1; cur.lens.push(c.length + 1);
-        });
+      const aiCur = () => aiOf(state.tab);
+      const aiLabel = () => {
+        if (!isAi()) return;
+        const a = aiCur();
+        ttsBtn.dataset.label = a.state === "loading" ? "Đang chuẩn bị giọng AI..." : "Nghe giọng AI";
+        setPlayLabel(ttsBtn, !!(a.audio && !a.audio.paused));
+        ttsBtn.classList.toggle("preparing", a.state === "loading");
       };
-      const batchOf = i => ai.batches.findIndex(b => i >= b.from && i <= b.to);
-      const aiUrl = b => {
-        if (!ai.cache[b]) {
-          const bt = ai.batches[b];
-          const text = tts.chunks.slice(bt.from, bt.to + 1).join(" ");
-          ai.cache[b] = fetch("/api/tts", { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ text, job_id: jobId }) })
-            .then(async r => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || `Lỗi máy chủ (${r.status})`); return d.url; })
-            .catch(e => { delete ai.cache[b]; throw e; });
-        }
-        return ai.cache[b];
-      };
-      const aiLabel = (busy) => {
-        ttsBtn.dataset.label = busy ? "Đang tạo giọng AI..." : "Nghe giọng AI";
-        setPlayLabel(ttsBtn, !busy && ai.audio && !ai.audio.paused);
-      };
-      const aiPlayFrom = async i => {
-        aiEnsure();
-        i = Math.max(0, Math.min(i, tts.chunks.length - 1));
-        const b = batchOf(i);
-        if (b < 0) return;
+      const aiMarkAt = (a, t) => { let lo = 0, hi = a.marks.length - 1, ans = 0; while (lo <= hi) { const m = (lo + hi) >> 1; if (a.marks[m] <= t + 0.05) { ans = m; lo = m + 1; } else hi = m - 1; } return ans; };
+      const aiPlayAt = i => {
+        const a = aiCur();
+        i = Math.max(0, Math.min(i, a.marks.length - 1));
         stopSpeech(); pauseAllAudio();
-        ai.want = i; ai.b = b;
+        a.audio.currentTime = a.marks[i] || 0;
+        a.audio.playbackRate = parseFloat($("ttsRate").value) || 1;
         showPos(i);
-        aiLabel(true);
-        let url;
-        try { url = await aiUrl(b); } catch (err) { if (ai.want === i) { aiLabel(false); alert("Chưa tạo được giọng AI: " + err.message); } return; }
-        if (ai.want !== i || !isAi()) return;  // người dùng đã bấm chỗ khác
-        if (!ai.audio) {
-          ai.audio = new Audio();
-          ai.audio.preservesPitch = true;
-          ORIG_AUDIOS.add(ai.audio);
-          ai.audio.addEventListener("timeupdate", () => {
-            if (!isAi() || ai.b < 0 || !ai.audio.duration) return;
-            const bt = ai.batches[ai.b], ratio = ai.audio.currentTime / ai.audio.duration;
-            let acc = 0, k = bt.from;
-            for (let j = 0; j < bt.lens.length; j++) { acc += bt.lens[j] / bt.chars; if (ratio < acc) { k = bt.from + j; break; } k = bt.to; }
-            tts.following = !ai.audio.paused;
-            if (k !== tts.idx) showPos(k);
+        a.audio.play().catch(() => {});
+      };
+      const aiFallback = i => {
+        const limit = /429|quota|exhausted|rate/i.test(aiCur().err || "");
+        toast(limit ? "Giọng AI tạm hết lượt — đọc tạm bằng giọng máy" : "Chưa tạo được giọng AI — đọc tạm bằng giọng máy", 5000);
+        start(i);
+      };
+      const aiPrepare = tab => {
+        const chunks = tts.byKey[tab] || [];
+        if (!TTS_ON || !chunks.length) return;
+        const a = aiOf(tab), key = chunks.join("\n");
+        if (a.key === key && a.state !== "error") return a.promise;
+        if (a.audio) a.audio.pause();
+        a.key = key; a.state = "loading"; a.marks = []; a.err = "";
+        if (state.tab === tab) aiLabel();
+        a.promise = fetch("/api/tts-summary", { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ job_id: jobId, chunks }) })
+          .then(async r => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || `Lỗi máy chủ (${r.status})`); return d; })
+          .then(d => {
+            if (a.key !== key) return;
+            if (!a.audio) {
+              a.audio = new Audio();
+              a.audio.preservesPitch = true;
+              ORIG_AUDIOS.add(a.audio);
+              a.audio.addEventListener("timeupdate", () => {
+                if (!isAi() || aiCur() !== a) return;
+                tts.following = !a.audio.paused;
+                const k = aiMarkAt(a, a.audio.currentTime);
+                if (k !== tts.idx) showPos(k);
+              });
+              a.audio.addEventListener("play", () => { stopSpeech(); ORIG_AUDIOS.forEach(o => { if (o !== a.audio) o.pause(); }); aiLabel(); });
+              a.audio.addEventListener("pause", () => { tts.following = false; aiLabel(); });
+              a.audio.addEventListener("ended", () => { if (isAi() && aiCur() === a) showPos(0); aiLabel(); });
+            }
+            a.audio.preload = "auto";
+            a.audio.src = d.url;
+            a.audio.load();
+            a.marks = d.marks || [];
+            a.state = "ready";
+            if (state.tab === tab) aiLabel();
+            if (a.pending != null && isAi() && aiCur() === a) { const i = a.pending; a.pending = null; aiPlayAt(i); }
+          })
+          .catch(err => {
+            if (a.key !== key) return;
+            a.state = "error"; a.err = err.message;
+            if (state.tab === tab) aiLabel();
+            if (a.pending != null && isAi() && aiCur() === a) { const i = a.pending; a.pending = null; aiFallback(i); }
           });
-          ai.audio.addEventListener("play", () => { stopSpeech(); ORIG_AUDIOS.forEach(o => { if (o !== ai.audio) o.pause(); }); aiLabel(false); });
-          ai.audio.addEventListener("pause", () => { tts.following = false; if (isAi()) aiLabel(false); });
-          ai.audio.addEventListener("ended", () => {
-            if (!isAi()) return;
-            const nb = ai.b + 1;
-            if (nb < ai.batches.length) aiPlayFrom(ai.batches[nb].from);
-            else { ai.b = -1; showPos(0); aiLabel(false); }
-          });
-        }
-        const a = ai.audio;
-        const bt = ai.batches[b];
-        const before = bt.lens.slice(0, i - bt.from).reduce((x, y) => x + y, 0);
-        a.src = url;
-        a.playbackRate = parseFloat($("ttsRate").value) || 1;
-        a.addEventListener("loadedmetadata", () => {
-          if (a.duration && before) a.currentTime = a.duration * before / bt.chars;
-          a.play().catch(() => aiLabel(false));
-        }, { once: true });
-        a.load();
-        if (b + 1 < ai.batches.length) aiUrl(b + 1).catch(() => {});  // chuẩn bị sẵn đoạn sau
+        return a.promise;
+      };
+      const aiWant = i => {
+        const a = aiCur();
+        if (a.state === "ready") return aiPlayAt(i);
+        if (a.state === "error") { aiPrepare(state.tab); return aiFallback(i); }
+        a.pending = i;
+        showPos(i);
+        aiPrepare(state.tab);
       };
       const t2 = ttsBtn.onclick, p2 = prevBtn.onclick, n2 = nextBtn.onclick, s2 = seek.onchange;
+      const aiPlaying = () => { const a = aiCur(); return !!(a.audio && !a.audio.paused); };
       ttsBtn.onclick = () => {
         if (!isAi()) return t2();
-        aiEnsure();
-        if (ai.audio && !ai.audio.paused) return ai.audio.pause();
-        if (ai.audio && ai.b >= 0 && ai.audio.src && !ai.audio.ended && ai.audio.currentTime > 0 && batchOf(tts.idx) === ai.b) return ai.audio.play().catch(() => {});
-        aiPlayFrom(tts.idx);
+        if (TTS.btn === ttsBtn) return stopSpeech();  // đang đọc tạm bằng giọng máy
+        const a = aiCur();
+        if (aiPlaying()) return a.audio.pause();
+        if (a.state === "loading") { a.pending = a.pending == null ? tts.idx : null; aiLabel(); return; }
+        if (a.state === "ready" && a.audio.currentTime > 0 && !a.audio.ended && aiMarkAt(a, a.audio.currentTime) === tts.idx) return a.audio.play().catch(() => {});
+        aiWant(tts.idx);
       };
-      const aiPlaying = () => ai.audio && !ai.audio.paused;
-      prevBtn.onclick = () => { if (!isAi()) return p2(); aiEnsure(); if (aiPlaying()) aiPlayFrom(tts.idx - 1); else showPos(Math.max(0, tts.idx - 1)); };
-      nextBtn.onclick = () => { if (!isAi()) return n2(); aiEnsure(); if (aiPlaying()) aiPlayFrom(tts.idx + 1); else showPos(Math.min(tts.chunks.length - 1, tts.idx + 1)); };
-      seek.onchange = () => { if (!isAi()) return s2(); aiEnsure(); if (aiPlaying()) aiPlayFrom(+seek.value); else showPos(+seek.value); };
-      tts.onSenClick = i => { if (!isAi()) return false; aiPlayFrom(i); return true; };
+      prevBtn.onclick = () => { if (!isAi()) return p2(); if (aiPlaying()) aiPlayAt(tts.idx - 1); else showPos(Math.max(0, tts.idx - 1)); };
+      nextBtn.onclick = () => { if (!isAi()) return n2(); if (aiPlaying()) aiPlayAt(tts.idx + 1); else showPos(Math.min(tts.chunks.length - 1, tts.idx + 1)); };
+      seek.onchange = () => { if (!isAi()) return s2(); if (aiPlaying()) aiPlayAt(+seek.value); else showPos(+seek.value); };
+      tts.onSenClick = i => { if (!isAi()) return false; aiWant(i); return true; };
       const u2 = updateTts;
       updateTts = () => {
-        if (!isAi() && ai.audio && !ai.audio.paused) ai.audio.pause();
+        Object.entries(aiStore).forEach(([k, a]) => { if ((k !== state.tab || !isAi()) && a.audio && !a.audio.paused) a.audio.pause(); });
         u2();
-        if (isAi()) { aiEnsure(); aiLabel(false); }
+        if (isAi()) aiLabel(); else ttsBtn.classList.remove("preparing");
+      };
+      // Chọn "Giọng AI" thủ công ở Bản dịch / Toàn văn: hỏi trước nếu bài dài (tốn nhiều lượt API)
+      const aiManualPick = () => {
+        const chunks = tts.byKey[state.tab] || [];
+        const chars = chunks.reduce((x, c) => x + c.length + 1, 0);
+        const a = aiOf(state.tab);
+        if (a.state === "ready" || a.state === "loading") return true;
+        const calls = Math.max(1, Math.ceil(chars / 900));
+        if (calls > 6 && !confirm(`Nội dung này khá dài: tạo giọng AI sẽ tốn khoảng ${calls} lượt API và mất ${calls > 30 ? "vài phút" : "khoảng 1 phút"} để chuẩn bị.\n\nTiếp tục?`)) return false;
+        aiPrepare(state.tab);
+        return true;
       };
       const setTab = t => {
         if (TTS.btn === ttsBtn && t !== state.tab) stopSpeech();
@@ -1700,7 +1729,7 @@
           busyLabel: "Đang tóm tắt...", busyText: "Đang tóm tắt ý chính...",
           endpoint: "/api/summarize", field: "summary", autoId: "autoSummary",
           onDone: d => { note.textContent = d.truncated ? "Văn bản quá dài nên chỉ phần đầu được dùng để tóm tắt." : ""; },
-          afterRender: pane => addExplainButtons(pane),
+          afterRender: pane => { addExplainButtons(pane); setTimeout(() => aiPrepare("sum"), 0); },
         });
         if (!isVietnamese(text)) {
           const runTr = makeAiAction({
