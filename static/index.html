@@ -17,6 +17,7 @@
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; }
+    html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
     [hidden] { display: none !important; }
 
@@ -29,7 +30,8 @@
     .brand p { margin: 0; font-size: 12.5px; color: var(--muted); }
     .spacer { flex: 1; }
 
-    .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 400px 1fr; }
+    .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 400px minmax(0, 1fr); }
+    .side, .main, .main-inner, .result, .status-card { min-width: 0; }
     .side { background: var(--card); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
     .side-scroll { flex: 1; overflow-y: auto; padding: 4px 20px 20px; }
     .side-foot { padding: 14px 20px; border-top: 1px solid var(--border); background: var(--card); }
@@ -68,7 +70,7 @@
 
     @media (max-width: 900px) {
       .app { height: auto; }
-      .workspace { grid-template-columns: 1fr; }
+      .workspace { grid-template-columns: minmax(0, 1fr); }
       .side { border-right: none; border-bottom: 1px solid var(--border); }
       .side-scroll, .main { overflow: visible; }
       .main { padding: 16px; }
@@ -83,6 +85,7 @@
     /* iPhone/iPad tự phóng to khi ô nhập có chữ nhỏ hơn 16px: dùng 16px trên màn hình cảm ứng/nhỏ */
     @media (max-width: 1024px), (pointer: coarse) {
       input[type="text"], input[type="password"], textarea, select { font-size: 16px; }
+      .result textarea { font-size: 16px; }
     }
     #logoutBtn { white-space: nowrap; }
     @media (max-width: 480px) {
@@ -194,6 +197,15 @@
     .summary-body p { margin: 4px 0; }
     .summary-note { color: var(--muted); font-size: 12.5px; padding: 0 16px 12px; }
     .logbox { margin-top: 10px; background: #f9fafb; background: #f9fafb; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; max-height: 240px; overflow-y: auto; white-space: pre-wrap; color: #475467; }
+    /* Màn hình hẹp: đặt cuối để ghi đè các quy tắc phía trên */
+    @media (max-width: 900px) {
+      .result-head { flex-wrap: wrap; justify-content: flex-end; }
+      .result-name { flex: 1 1 100%; white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
+      .tabs { overflow-x: auto; scrollbar-width: none; }
+      .tabs button { white-space: nowrap; flex-shrink: 0; }
+      .player { gap: 8px; }
+      .status-card { position: static; }
+    }
   </style>
 </head>
 <body>
