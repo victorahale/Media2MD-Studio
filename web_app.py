@@ -13,6 +13,7 @@ import json
 import os
 import queue
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -49,6 +50,12 @@ SUMMARY_API_KEY = os.environ.get("SUMMARY_API_KEY", "").strip()
 SUMMARY_MODEL = os.environ.get("SUMMARY_MODEL", "").strip()
 SUMMARY_MAX_CHARS = int(os.environ.get("SUMMARY_MAX_CHARS", "150000"))
 SUMMARY_ENABLED = bool(SUMMARY_API_BASE and SUMMARY_API_KEY and SUMMARY_MODEL)
+# Giọng đọc AI (Gemini TTS) — dùng chung key Gemini; tắt bằng TTS_MODEL= (để trống)
+TTS_MODEL = os.environ.get("TTS_MODEL", "gemini-3.8-flash-tts").strip()
+TTS_VOICE = os.environ.get("TTS_VOICE", "Kore").strip() or "Kore"
+TTS_STYLE = os.environ.get("TTS_STYLE", "Đọc bằng tiếng Việt, giọng tự nhiên, ấm áp, rõ ràng như người dẫn chương trình podcast.").strip()
+TTS_API_BASE = os.environ.get("TTS_API_BASE", "https://generativelanguage.googleapis.com/v1beta").strip().rstrip("/")
+TTS_ENABLED = bool(TTS_MODEL and SUMMARY_API_KEY and ("generativelanguage.googleapis.com" in SUMMARY_API_BASE or os.environ.get("TTS_API_BASE")))
 SUMMARY_PROMPT = (
     "Bạn là trợ lý tóm tắt nội dung. Hãy đọc văn bản người dùng gửi (có thể là bản ghi lời nói từ video/audio, "
     "nên có thể có lỗi nhận dạng giọng nói) và tóm tắt bằng tiếng Việt, định dạng Markdown, theo cấu trúc:\n"
@@ -491,6 +498,114 @@ def ask(
     return item
 
 
+class TtsRequest(BaseModel):
+    text: str
+    job_id: str
+
+
+def _gemini_tts_wav(text: str) -> bytes:
+    """Gọi Gemini TTS (Interactions API), trả về WAV 24 kHz mono. Thử lại kiểu generateContent nếu cần."""
+    import base64
+    base = TTS_API_BASE
+    headers = {"Content-Type": "application/json", "x-goog-api-key": SUMMARY_API_KEY}
+    content: dict[str, Any] = {"type": "text", "text": text}
+    if TTS_STYLE:
+        content["annotations"] = [{"type": "speech_metadata", "style": TTS_STYLE}]
+    body = {
+        "model": TTS_MODEL,
+        "input": [{"type": "user_input", "content": [content]}],
+        "response_format": {"type": "audio"},
+        "generation_config": {"speech_config": [{"voice": TTS_VOICE}]},
+    }
+    last_err = ""
+    try:
+        req = urllib.request.Request(f"{base}/interactions", data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for step in data.get("steps", []) or []:
+            for c in step.get("content", []) or []:
+                if c.get("type") == "audio" and c.get("data"):
+                    return base64.b64decode(c["data"])
+        out = data.get("output_audio") or {}
+        if out.get("data"):
+            return base64.b64decode(out["data"])
+        last_err = "Phản hồi không có âm thanh."
+    except urllib.error.HTTPError as exc:
+        last_err = f"{exc.code}: {exc.read().decode('utf-8', errors='ignore')[:300]}"
+    # Dự phòng: API generateContent (PCM 16-bit 24 kHz, không có header WAV)
+    try:
+        legacy = {
+            "contents": [{"parts": [{"text": (TTS_STYLE + ": " if TTS_STYLE else "") + text}]}],
+            "generationConfig": {"responseModalities": ["AUDIO"],
+                                 "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": TTS_VOICE}}}},
+        }
+        req = urllib.request.Request(f"{base}/models/{TTS_MODEL}:generateContent", data=json.dumps(legacy).encode("utf-8"), headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        pcm = base64.b64decode(data["candidates"][0]["content"]["parts"][0]["inlineData"]["data"])
+        import io
+        import wave
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(24000)
+            w.writeframes(pcm)
+        return buf.getvalue()
+    except urllib.error.HTTPError as exc:
+        last_err += f" | {exc.code}: {exc.read().decode('utf-8', errors='ignore')[:300]}"
+    except Exception as exc:
+        last_err += f" | {exc}"
+    raise HTTPException(status_code=502, detail=f"Gemini TTS báo lỗi: {last_err}")
+
+
+@app.post("/api/tts")
+def tts(
+    req: TtsRequest,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Tạo giọng đọc AI cho một đoạn văn (lưu lại theo nội dung, lần sau phát ngay)."""
+    _verify_password(x_app_password)
+    if not TTS_ENABLED:
+        raise HTTPException(status_code=400, detail="Chưa bật giọng AI (cần key Gemini và TTS_MODEL).")
+    text = " ".join((req.text or "").split())[:4000]
+    if not text:
+        raise HTTPException(status_code=400, detail="Không có nội dung để đọc.")
+    with JOBS_LOCK:
+        job = JOBS.get(req.job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình.")
+    import hashlib
+    name = hashlib.sha1(f"{TTS_MODEL}|{TTS_VOICE}|{TTS_STYLE}|{text}".encode("utf-8")).hexdigest()[:20] + ".m4a"
+    tts_dir = job.work_dir / "ai" / "tts"
+    tts_dir.mkdir(parents=True, exist_ok=True)
+    target = tts_dir / name
+    if not target.exists():
+        wav = tts_dir / (name + ".wav")
+        wav.write_bytes(_gemini_tts_wav(text))
+        try:
+            subprocess.run([cc._resolve_ffmpeg_bin(), "-y", "-i", str(wav), "-ac", "1", "-c:a", "aac", "-b:a", "64k",
+                            "-movflags", "+faststart", "-loglevel", "error", str(target)], check=True, capture_output=True, timeout=300)
+            wav.unlink(missing_ok=True)
+        except Exception:
+            target = wav  # không nén được thì phát WAV
+    rel = f"tts/{target.name}"
+    exp = int(time.time()) + 12 * 3600
+    from urllib.parse import quote
+    return {"url": f"/api/jobs/{req.job_id}/ai-audio/{quote(rel)}?exp={exp}&sig={_media_sig(req.job_id, 'ai/' + rel, exp)}"}
+
+
+@app.get("/api/jobs/{job_id}/ai-audio/{file_path:path}")
+def ai_audio(job_id: str, file_path: str, exp: int = 0, sig: str = "") -> FileResponse:
+    if exp < time.time() or not hmac.compare_digest(sig, _media_sig(job_id, "ai/" + file_path, exp)):
+        raise HTTPException(status_code=403, detail="Liên kết âm thanh đã hết hạn. Hãy tải lại trang.")
+    base = (JOBS_ROOT / job_id / "ai").resolve()
+    target = (base / file_path).resolve()
+    if not str(target).startswith(str(base)) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Không tìm thấy âm thanh.")
+    return FileResponse(path=str(target), media_type="audio/wav" if target.suffix == ".wav" else "audio/mp4")
+
+
 @app.get("/", response_class=HTMLResponse)
 def home() -> HTMLResponse:
     index_file = STATIC_DIR / "index.html"
@@ -518,6 +633,7 @@ def public_config() -> dict[str, Any]:
         "max_upload_mb": MAX_UPLOAD_MB,
         "max_urls_per_job": MAX_URLS_PER_JOB,
         "summary_enabled": SUMMARY_ENABLED,
+        "tts_enabled": TTS_ENABLED,
     }
 
 

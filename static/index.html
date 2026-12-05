@@ -537,6 +537,9 @@
 
     let PW = "";
     let SUMMARY_ON = false;
+    let TTS_ON = false;
+    const VOICE_KEY = "m2m_voice";
+    function voicePref() { try { return localStorage.getItem(VOICE_KEY) || (TTS_ON ? "ai" : "tts"); } catch (_) { return TTS_ON ? "ai" : "tts"; } }
     let pickedFiles = [];
     let currentJobId = null;
     const $ = id => document.getElementById(id);
@@ -636,6 +639,7 @@
       let cfg = {};
       try { cfg = await (await fetch("/api/config")).json(); } catch (_) {}
       SUMMARY_ON = !!cfg.summary_enabled;
+      TTS_ON = !!cfg.tts_enabled;
       document.querySelectorAll(".ai-opt").forEach(el => { el.hidden = !SUMMARY_ON; });
       if (cfg.max_upload_mb) {
         $("limitHint").textContent = ` · tối đa ${cfg.max_upload_mb >= 1000 ? (cfg.max_upload_mb / 1000).toFixed(0) + " GB" : cfg.max_upload_mb + " MB"}/tệp`;
@@ -1121,7 +1125,7 @@
         const el = pane.querySelector(`.sen[data-i="${i}"]`);
         if (!el) return;
         el.classList.add("reading");
-        if (playing()) {
+        if (playing() || tts.following) {
           // Cuộn trang để câu đang đọc nằm dưới thanh điều khiển (không bị che)
           const topEdge = sticky.getBoundingClientRect().bottom + 8;
           const er = el.getBoundingClientRect();
@@ -1147,6 +1151,7 @@
         const el = e.target.closest(".sen");
         if (!el || !card.contains(el) || String(window.getSelection() || "").trim()) return;
         const i = +el.dataset.i;
+        if (tts.onSenClick && tts.onSenClick(i)) return;
         if (playing()) playFrom(i); else start(i);
       });
       seek.onchange = () => goTo(+seek.value);
@@ -1195,13 +1200,17 @@
       };
       // ===== Chế độ nghe GIỌNG GỐC cho tab Toàn văn (khi máy chủ có lưu âm thanh) =====
       const media = { ok: false, audio: null, segs: [], k: -1, dur: 0 };
-      tts.mode = "tts";
+      // Chế độ giọng theo từng tab: "orig" (giọng gốc, chỉ Toàn văn) | "tts" (giọng máy) | "ai" (giọng AI)
+      tts.modeByTab = { full: voicePref(), sum: voicePref(), tr: voicePref() };
+      const modesFor = tab => [...(tab === "full" && media.ok ? ["orig"] : []), "tts", ...(TTS_ON ? ["ai"] : [])];
+      const curMode = () => { const ms = modesFor(state.tab), m = tts.modeByTab[state.tab]; return ms.includes(m) ? m : ms[0]; };
       const modeBtn = document.createElement("button");
       modeBtn.type = "button";
       modeBtn.className = "mode-btn";
       modeBtn.hidden = true;
       modeBtn.title = "Đổi giữa giọng gốc của video và giọng đọc máy";
-      const isOrig = () => state.tab === "full" && media.ok && tts.mode === "orig";
+      const isOrig = () => state.tab === "full" && media.ok && curMode() === "orig";
+      player.insertBefore(modeBtn, rateBtn);
       const fmtT = sec => { sec = Math.max(0, Math.floor(sec || 0)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s2 = sec % 60; return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s2).padStart(2, "0"); };
       const origMark = (k, follow) => {
         const body = panes.full.querySelector(".orig-view");
@@ -1235,18 +1244,19 @@
         setPlayLabel(ttsBtn, !a.paused);
       };
       const origPlay = t => { stopSpeech(); if (t != null) media.audio.currentTime = t; media.audio.playbackRate = parseFloat($("ttsRate").value) || 1; media.audio.play().catch(() => {}); };
-      const setMode = m => {
-        if (media.audio) media.audio.pause();
+      const MODE_LABEL = { orig: '🎙<span class="lbl"> Giọng gốc</span>', tts: '🤖<span class="lbl"> Giọng máy</span>', ai: '✨<span class="lbl"> Giọng AI</span>' };
+      const applyMode = () => {
+        pauseAllAudio();
         if (TTS.btn === ttsBtn) stopSpeech();
-        tts.mode = m;
         const ov = panes.full.querySelector(".orig-view"), tv = panes.full.querySelector(".tts-view");
-        if (ov) ov.hidden = m !== "orig";
-        if (tv) tv.hidden = m === "orig";
-        modeBtn.innerHTML = m === "orig" ? '🎙<span class="lbl"> Giọng gốc</span>' : '🤖<span class="lbl"> Giọng máy</span>';
+        const orig = media.ok && (tts.modeByTab.full === "orig");
+        if (ov) ov.hidden = !orig;
+        if (tv) tv.hidden = orig;
         tts.src = "";  // tính lại thanh tua
         updateTts();
       };
-      modeBtn.onclick = () => setMode(tts.mode === "orig" ? "tts" : "orig");
+      const setMode = m => { tts.modeByTab[state.tab] = m; if (m !== "orig") { try { localStorage.setItem(VOICE_KEY, m); } catch (_) {} } applyMode(); };
+      modeBtn.onclick = () => { const ms = modesFor(state.tab); setMode(ms[(ms.indexOf(curMode()) + 1) % ms.length]); };
       // Bọc các nút điều khiển: chế độ giọng gốc dùng âm thanh, còn lại dùng giọng máy như cũ
       const ttsToggle = ttsBtn.onclick, prevFn = prevBtn.onclick, nextFn = nextBtn.onclick, seekIn = seek.oninput, seekCh = seek.onchange;
       ttsBtn.onclick = () => { if (!isOrig()) return ttsToggle(); if (media.audio.paused) origPlay(); else media.audio.pause(); };
@@ -1265,7 +1275,10 @@
       seek.onchange = () => { if (!isOrig()) return seekCh(); media.audio.currentTime = +seek.value; origMark(segAt(+seek.value), true); origUi(); };
       const baseUpdate = updateTts;
       updateTts = () => {
-        modeBtn.hidden = !(state.tab === "full" && media.ok);
+        const ms = modesFor(state.tab);
+        modeBtn.hidden = ms.length < 2;
+        modeBtn.innerHTML = MODE_LABEL[curMode()];
+        modeBtn.title = "Đổi giọng: " + ms.map(m => ({ orig: "giọng gốc", tts: "giọng máy", ai: "giọng AI" })[m]).join(" / ");
         if (state.tab !== "full" && media.audio && !media.audio.paused) media.audio.pause();
         if (isOrig()) { player.hidden = false; tts.src = ""; origUi(); return; }
         baseUpdate();
@@ -1326,9 +1339,102 @@
           const tv = panes.full.querySelector(".tts-view");
           panes.full.insertBefore(ov, tv);
           media.ok = true;
-          player.insertBefore(modeBtn, rateBtn);
-          setMode("orig");
+          tts.modeByTab.full = "orig";
+          applyMode();
         } catch (_) {}
+      };
+      // ===== GIỌNG AI (Gemini TTS) cho Tóm tắt / Bản dịch / Toàn văn =====
+      const ai = { audio: null, batches: [], key: "", cache: {}, b: -1, want: -1 };
+      const isAi = () => TTS_ON && curMode() === "ai" && (tts.chunks || []).length > 0;
+      const aiEnsure = () => {
+        const key = state.tab + "|" + tts.src;
+        if (ai.key === key) return;
+        if (ai.audio) ai.audio.pause();
+        ai.key = key; ai.cache = {}; ai.b = -1; ai.batches = [];
+        let cur = null;
+        tts.chunks.forEach((c, i) => {
+          if (!cur || cur.chars + c.length > 650) { cur = { from: i, to: i, chars: 0, lens: [] }; ai.batches.push(cur); }
+          cur.to = i; cur.chars += c.length + 1; cur.lens.push(c.length + 1);
+        });
+      };
+      const batchOf = i => ai.batches.findIndex(b => i >= b.from && i <= b.to);
+      const aiUrl = b => {
+        if (!ai.cache[b]) {
+          const bt = ai.batches[b];
+          const text = tts.chunks.slice(bt.from, bt.to + 1).join(" ");
+          ai.cache[b] = fetch("/api/tts", { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ text, job_id: jobId }) })
+            .then(async r => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || `Lỗi máy chủ (${r.status})`); return d.url; })
+            .catch(e => { delete ai.cache[b]; throw e; });
+        }
+        return ai.cache[b];
+      };
+      const aiLabel = (busy) => {
+        ttsBtn.dataset.label = busy ? "Đang tạo giọng AI..." : "Nghe giọng AI";
+        setPlayLabel(ttsBtn, !busy && ai.audio && !ai.audio.paused);
+      };
+      const aiPlayFrom = async i => {
+        aiEnsure();
+        i = Math.max(0, Math.min(i, tts.chunks.length - 1));
+        const b = batchOf(i);
+        if (b < 0) return;
+        stopSpeech(); pauseAllAudio();
+        ai.want = i; ai.b = b;
+        showPos(i);
+        aiLabel(true);
+        let url;
+        try { url = await aiUrl(b); } catch (err) { if (ai.want === i) { aiLabel(false); alert("Chưa tạo được giọng AI: " + err.message); } return; }
+        if (ai.want !== i || !isAi()) return;  // người dùng đã bấm chỗ khác
+        if (!ai.audio) {
+          ai.audio = new Audio();
+          ai.audio.preservesPitch = true;
+          ORIG_AUDIOS.add(ai.audio);
+          ai.audio.addEventListener("timeupdate", () => {
+            if (!isAi() || ai.b < 0 || !ai.audio.duration) return;
+            const bt = ai.batches[ai.b], ratio = ai.audio.currentTime / ai.audio.duration;
+            let acc = 0, k = bt.from;
+            for (let j = 0; j < bt.lens.length; j++) { acc += bt.lens[j] / bt.chars; if (ratio < acc) { k = bt.from + j; break; } k = bt.to; }
+            tts.following = !ai.audio.paused;
+            if (k !== tts.idx) showPos(k);
+          });
+          ai.audio.addEventListener("play", () => { stopSpeech(); ORIG_AUDIOS.forEach(o => { if (o !== ai.audio) o.pause(); }); aiLabel(false); });
+          ai.audio.addEventListener("pause", () => { tts.following = false; if (isAi()) aiLabel(false); });
+          ai.audio.addEventListener("ended", () => {
+            if (!isAi()) return;
+            const nb = ai.b + 1;
+            if (nb < ai.batches.length) aiPlayFrom(ai.batches[nb].from);
+            else { ai.b = -1; showPos(0); aiLabel(false); }
+          });
+        }
+        const a = ai.audio;
+        const bt = ai.batches[b];
+        const before = bt.lens.slice(0, i - bt.from).reduce((x, y) => x + y, 0);
+        a.src = url;
+        a.playbackRate = parseFloat($("ttsRate").value) || 1;
+        a.addEventListener("loadedmetadata", () => {
+          if (a.duration && before) a.currentTime = a.duration * before / bt.chars;
+          a.play().catch(() => aiLabel(false));
+        }, { once: true });
+        a.load();
+        if (b + 1 < ai.batches.length) aiUrl(b + 1).catch(() => {});  // chuẩn bị sẵn đoạn sau
+      };
+      const t2 = ttsBtn.onclick, p2 = prevBtn.onclick, n2 = nextBtn.onclick, s2 = seek.onchange;
+      ttsBtn.onclick = () => {
+        if (!isAi()) return t2();
+        aiEnsure();
+        if (ai.audio && !ai.audio.paused) return ai.audio.pause();
+        if (ai.audio && ai.b >= 0 && ai.audio.src && !ai.audio.ended && ai.audio.currentTime > 0 && batchOf(tts.idx) === ai.b) return ai.audio.play().catch(() => {});
+        aiPlayFrom(tts.idx);
+      };
+      const aiPlaying = () => ai.audio && !ai.audio.paused;
+      prevBtn.onclick = () => { if (!isAi()) return p2(); aiEnsure(); if (aiPlaying()) aiPlayFrom(tts.idx - 1); else showPos(Math.max(0, tts.idx - 1)); };
+      nextBtn.onclick = () => { if (!isAi()) return n2(); aiEnsure(); if (aiPlaying()) aiPlayFrom(tts.idx + 1); else showPos(Math.min(tts.chunks.length - 1, tts.idx + 1)); };
+      seek.onchange = () => { if (!isAi()) return s2(); aiEnsure(); if (aiPlaying()) aiPlayFrom(+seek.value); else showPos(+seek.value); };
+      tts.onSenClick = i => { if (!isAi()) return false; aiPlayFrom(i); return true; };
+      const u2 = updateTts;
+      updateTts = () => {
+        if (!isAi() && ai.audio && !ai.audio.paused) ai.audio.pause();
+        u2();
+        if (isAi()) { aiEnsure(); aiLabel(false); }
       };
       const setTab = t => {
         if (TTS.btn === ttsBtn && t !== state.tab) stopSpeech();
