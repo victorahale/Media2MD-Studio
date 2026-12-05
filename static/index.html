@@ -1445,7 +1445,7 @@
         }
         clearTimeout(a.poll);
         const wasWaiting = checkOnly;
-        a.promise = fetch("/api/tts-summary", { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ job_id: jobId, chunks, check_only: checkOnly }) })
+        a.promise = fetch("/api/tts-summary", { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ job_id: jobId, chunks, check_only: checkOnly, slot: f + "|" + tab }) })
           .then(async r => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.detail || `Lỗi máy chủ (${r.status})`); return d; })
           .then(d => {
             if (a.key !== key) return;

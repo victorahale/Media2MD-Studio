@@ -552,6 +552,8 @@ def _gemini_tts_wav(text: str) -> bytes:
         if exc.code == 429:
             raise _parse_429(body_txt)  # hết lượt: không thử cách gọi khác (cũng tính lượt)
         last_err = f"{exc.code}: {body_txt[:300]}"
+    except Exception as exc:  # mất mạng / hết thời gian chờ
+        last_err = str(exc)
     # Dự phòng: API generateContent (PCM 16-bit 24 kHz, không có header WAV)
     try:
         legacy = {
@@ -625,6 +627,7 @@ class TtsSummaryRequest(BaseModel):
     job_id: str
     chunks: list[str]
     check_only: bool = False  # chỉ hỏi đã xong chưa, không gọi Gemini
+    slot: str = ""  # tệp + tab (vd. "bai.md|sum"): bài mới thay bài cũ cùng chỗ thì bỏ việc cũ
 
 
 _TTS_LOCKS: dict[str, threading.Lock] = {}
@@ -670,6 +673,8 @@ def _build_summary_tts(tts_dir: Path, chunks: list[str]) -> tuple[Path, Path]:
             size += len(c) + 1
         if cur:
             batches.append(cur)
+        pend_path = tts_dir / f"sum_{key}.pending.json"
+        had_pending = pend_path.exists()
         gap = b"\x00\x00" * int(24000 * 0.3)  # nghỉ 0,3 giây giữa các đoạn
         pcm_all = bytearray()
         marks = [0.0] * len(chunks)
@@ -677,6 +682,10 @@ def _build_summary_tts(tts_dir: Path, chunks: list[str]) -> tuple[Path, Path]:
             text = " ".join(chunks[i] for i in idxs)
             part = tts_dir / f"sum_{key}_{bi}.pcm"
             if not part.exists():
+                if had_pending and not pend_path.exists():  # bài đã bị thay bằng bản tóm tắt mới: dừng, khỏi tốn lượt
+                    for f in tts_dir.glob(f"sum_{key}_*.pcm"):
+                        f.unlink(missing_ok=True)
+                    raise HTTPException(status_code=409, detail="Bản tóm tắt này đã được thay bằng bản mới.")
                 if time.time() < _TTS_DAILY_BLOCK["until"]:
                     raise TtsQuotaError(True, 0, "đang tạm ngưng vì đã hết lượt trong ngày")
                 for attempt in range(4):
@@ -729,6 +738,8 @@ def _tts_background_worker() -> None:
                         continue
                     if time.time() < float(info.get("next_try", 0)):
                         continue
+                    if not pend.exists():
+                        continue
                     try:
                         _build_summary_tts(pend.parent, info.get("chunks") or [])
                         print(f"[tts] Đã tạo xong giọng AI chạy ngầm: {pend.parent.parent.parent.name}", flush=True)
@@ -778,8 +789,19 @@ def tts_summary(
     if not ready:
         if req.check_only:
             return {"pending": True}
+        if req.slot:  # "Tóm tắt lại" ra bài mới → bỏ việc tạo giọng cho bài cũ (khỏi tốn lượt vô ích)
+            for old in tts_dir.glob("sum_*.pending.json"):
+                if old == pending:
+                    continue
+                try:
+                    if json.loads(old.read_text(encoding="utf-8")).get("slot") == req.slot:
+                        old.unlink(missing_ok=True)
+                        for f in tts_dir.glob(old.name.replace(".pending.json", "_*.pcm")):
+                            f.unlink(missing_ok=True)
+                except Exception:
+                    pass
         if not pending.exists():  # ghi nhớ việc cần làm: lỡ hết lượt thì máy chủ tự làm tiếp
-            pending.write_text(json.dumps({"chunks": chunks}, ensure_ascii=False), encoding="utf-8")
+            pending.write_text(json.dumps({"chunks": chunks, "slot": req.slot}, ensure_ascii=False), encoding="utf-8")
     try:
         audio_path, meta_path = _build_summary_tts(tts_dir, chunks)
     except TtsQuotaError as qe:
