@@ -16,6 +16,8 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 import zipfile
 from dataclasses import dataclass, field
@@ -38,6 +40,21 @@ APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "200"))
 MAX_URLS_PER_JOB = int(os.environ.get("MAX_URLS_PER_JOB", "50"))
 UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MB / khối
+
+# Tóm tắt bằng AI qua API tương thích OpenAI (Gemini, OpenAI, Claude, OpenRouter...)
+SUMMARY_API_BASE = os.environ.get("SUMMARY_API_BASE", "").strip().rstrip("/")
+SUMMARY_API_KEY = os.environ.get("SUMMARY_API_KEY", "").strip()
+SUMMARY_MODEL = os.environ.get("SUMMARY_MODEL", "").strip()
+SUMMARY_MAX_CHARS = int(os.environ.get("SUMMARY_MAX_CHARS", "150000"))
+SUMMARY_ENABLED = bool(SUMMARY_API_BASE and SUMMARY_API_KEY and SUMMARY_MODEL)
+SUMMARY_PROMPT = (
+    "Bạn là trợ lý tóm tắt nội dung. Hãy đọc văn bản người dùng gửi (có thể là bản ghi lời nói từ video/audio, "
+    "nên có thể có lỗi nhận dạng giọng nói) và tóm tắt bằng tiếng Việt, định dạng Markdown, theo cấu trúc:\n"
+    "## Tóm tắt\n2–3 câu nêu nội dung chính.\n"
+    "## Ý chính\nDanh sách gạch đầu dòng các ý quan trọng, mỗi ý 1–2 câu, theo thứ tự xuất hiện.\n"
+    "## Số liệu & chi tiết đáng chú ý\nCon số, tên riêng, mốc thời gian, việc cần làm (bỏ mục này nếu không có).\n"
+    "Chỉ dựa vào nội dung được cung cấp, không thêm thông tin bên ngoài. Bỏ qua phần YAML frontmatter nếu có."
+)
 
 app = FastAPI(title="Media2MD Studio Web", version="1.2.0")
 if STATIC_DIR.exists():
@@ -99,6 +116,51 @@ class ScanChannelRequest(BaseModel):
     max_items: int = 50
 
 
+class SummarizeRequest(BaseModel):
+    text: str
+
+
+@app.post("/api/summarize")
+def summarize(
+    req: SummarizeRequest,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _verify_password(x_app_password)
+    if not SUMMARY_ENABLED:
+        raise HTTPException(status_code=400, detail="Chưa cấu hình AI tóm tắt (SUMMARY_API_BASE, SUMMARY_API_KEY, SUMMARY_MODEL).")
+    text = (req.text or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Không có nội dung để tóm tắt.")
+    truncated = len(text) > SUMMARY_MAX_CHARS
+    text = text[:SUMMARY_MAX_CHARS]
+    payload = json.dumps({
+        "model": SUMMARY_MODEL,
+        "messages": [
+            {"role": "system", "content": SUMMARY_PROMPT},
+            {"role": "user", "content": text},
+        ],
+        "temperature": 0.3,
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        f"{SUMMARY_API_BASE}/chat/completions",
+        data=payload,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {SUMMARY_API_KEY}"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=180) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        summary = (data["choices"][0]["message"]["content"] or "").strip()
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="ignore")[:300]
+        raise HTTPException(status_code=502, detail=f"Dịch vụ AI báo lỗi {exc.code}: {body}")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Không gọi được dịch vụ AI: {exc}")
+    if not summary:
+        raise HTTPException(status_code=502, detail="Dịch vụ AI không trả về nội dung.")
+    return {"summary": summary, "truncated": truncated}
+
+
 @app.get("/", response_class=HTMLResponse)
 def home() -> HTMLResponse:
     index_file = STATIC_DIR / "index.html"
@@ -118,6 +180,7 @@ def public_config() -> dict[str, Any]:
         "require_password": bool(APP_PASSWORD),
         "max_upload_mb": MAX_UPLOAD_MB,
         "max_urls_per_job": MAX_URLS_PER_JOB,
+        "summary_enabled": SUMMARY_ENABLED,
     }
 
 
