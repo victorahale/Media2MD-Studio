@@ -83,6 +83,7 @@
     .job-bar div { height: 100%; background: var(--primary); }
     .job-act { display: flex; align-items: flex-start; gap: 4px; }
     .job-act button { padding: 4px 8px; font-size: 12px; }
+    .job-act .btn-retry { color: var(--primary); border-color: #c7d7fe; }
     .drawer-search { padding: 12px 18px; border-bottom: 1px solid var(--border); }
     .drawer-search input { padding: 8px 12px; }
     .queue-card { margin-bottom: 16px; overflow: hidden; }
@@ -401,6 +402,7 @@
               </div>
               <span class="row">
                 <button id="cancelBtn" class="btn-ghost btn-sm btn-danger" type="button" hidden onclick="cancelJob()">Huỷ</button>
+                <button id="retryBtn" class="btn-primary btn-sm" type="button" hidden onclick="retryJob(currentJobId)">Chạy lại</button>
                 <button id="zipBtn" class="btn-ghost btn-sm" type="button" hidden onclick="downloadZip()">Tải tất cả (.zip)</button>
               </span>
             </div>
@@ -1177,6 +1179,7 @@
       currentJobId = null;
       fileIdx = 1; fileTotal = 1;
       $("zipBtn").hidden = true;
+      $("retryBtn").hidden = true;
       $("previewBox").innerHTML = "";
       $("logBox").textContent = msg;
       $("progressFill").style.width = "6%";
@@ -1202,6 +1205,7 @@
     // Xử lý một sự kiện tiến độ (dùng chung cho luồng trực tiếp và khi tải lại trang)
     async function handleEvent(ev) {
       if (ev.type === "ping") return;
+      if (ev.type !== "ping") $("retryBtn").hidden = !(ev.type === "cancelled" || ev.type === "error");
       if (ev.type === "job") {
         currentJobId = ev.job_id;
         saveJob(ev.job_id);
@@ -1330,7 +1334,10 @@
       act.className = "job-act";
       const mk = (label, cls, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn-ghost btn-sm " + cls; b.textContent = label; b.onclick = e => { e.stopPropagation(); fn(); }; act.appendChild(b); };
       if (active) mk("Huỷ", "btn-danger", () => cancelJobById(j.job_id));
-      else if (!compact) mk("Xoá", "", () => deleteJob(j.job_id, j.title));
+      else if (!compact) {
+        if (j.can_retry) mk("Chạy lại", "btn-retry", () => retryJob(j.job_id));
+        mk("Xoá", "", () => deleteJob(j.job_id, j.title));
+      }
       row.onclick = () => openJob(j.job_id);
       row.append(lead, main, act);
       return row;
@@ -1396,6 +1403,18 @@
       resumeJob();
       if (window.innerWidth <= 900) $("mainPane").scrollIntoView({ behavior: "smooth" });
     }
+    async function retryJob(id) {
+      if (!id) return;
+      try {
+        const res = await fetch(`/api/jobs/${id}/retry`, { method: "POST", headers: authHeaders() });
+        if (handleAuthFail(res)) return;
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) return alert(d.detail || "Không chạy lại được.");
+      } catch (_) { return alert("Không kết nối được máy chủ."); }
+      sumCacheClear();
+      openJob(id);
+      refreshJobs();
+    }
     async function cancelJobById(id) {
       if (!confirm("Huỷ tiến trình này?")) return;
       try { const res = await fetch(`/api/jobs/${id}/cancel`, { method: "POST", headers: authHeaders() }); handleAuthFail(res); } catch (_) {}
@@ -1449,7 +1468,8 @@
             return;
           }
           const data = await res.json();
-          if (since === 0 && data.events.length) $("logBox").textContent = "Chưa có tiến trình nào.";
+          if (data.reset) { resetResultArea("Chưa có tiến trình nào."); currentJobId = id; }  // đã được chạy lại
+          if ((since === 0 || data.reset) && data.events.length) $("logBox").textContent = "Chưa có tiến trình nào.";
           for (const ev of data.events) { if (token !== resumeToken) return; await handleEvent(ev); }
           since = data.next;
           if (data.status === "running" || data.status === "queued") {
