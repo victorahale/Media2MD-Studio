@@ -499,6 +499,13 @@ def home() -> HTMLResponse:
     return HTMLResponse(index_file.read_text(encoding="utf-8"))
 
 
+@app.get("/api/auth")
+def auth_check(x_app_password: str | None = Header(default=None)) -> dict[str, bool]:
+    """Kiểm tra mật khẩu khi đăng nhập."""
+    _verify_password(x_app_password)
+    return {"ok": True}
+
+
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "Media2MD Studio Web 1.2"}
@@ -551,13 +558,15 @@ def _attach_runner(job: WebJob) -> None:
         prefer_captions=bool(params.get("prefer_captions", False)),
         overwrite=True,
         cancel_check=lambda: job.cancel.is_set(),
+        keep_media=True,
     )
     max_items = int(params.get("max_items", 50))
     effective_limit = min(max(1, max_items), MAX_URLS_PER_JOB) if max_items > 0 else MAX_URLS_PER_JOB
     model_label = {"large-v3-turbo-fast": "Chuẩn · turbo, beam 1", "large-v3-turbo": "Kỹ · turbo, beam 5", "small": "Nháp · small, beam 1"}.get(whisper_model, whisper_model)
 
     def _list_outputs() -> list[str]:
-        return sorted([str(p.relative_to(out_dir)).replace("\\", "/") for p in out_dir.rglob("*") if p.is_file()])
+        return sorted([str(p.relative_to(out_dir)).replace("\\", "/") for p in out_dir.rglob("*")
+                       if p.is_file() and ".media" not in p.relative_to(out_dir).parts])
 
     def _finish(status: str, payload: dict[str, Any]) -> None:
         job.files = _list_outputs()
@@ -833,6 +842,49 @@ def delete_job(
     return {"deleted": job_id}
 
 
+def _media_sig(job_id: str, rel: str, exp: int) -> str:
+    key = (APP_PASSWORD or "media2md-no-password").encode("utf-8")
+    return hmac.new(key, f"{job_id}|{rel}|{exp}".encode("utf-8"), "sha256").hexdigest()[:32]
+
+
+@app.get("/api/jobs/{job_id}/media-info")
+def media_info(
+    job_id: str,
+    file: str,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Thông tin nghe giọng gốc cho một tệp kết quả: mốc thời gian + đường dẫn âm thanh có chữ ký (hết hạn sau 12 giờ)."""
+    _verify_password(x_app_password)
+    out_dir = (JOBS_ROOT / job_id / "outputs").resolve()
+    p = Path(file)
+    side = (out_dir / p.parent / ".media" / f"{p.stem}.json").resolve()
+    if not str(side).startswith(str(out_dir)) or not side.is_file():
+        return {"available": False}
+    try:
+        data = json.loads(side.read_text(encoding="utf-8"))
+    except Exception:
+        return {"available": False}
+    audio_rel = str((p.parent / ".media" / data.get("audio", "")).as_posix())
+    if not (out_dir / audio_rel).is_file():
+        return {"available": False}
+    exp = int(time.time()) + 12 * 3600
+    from urllib.parse import quote
+    url = f"/api/jobs/{job_id}/media/{quote(audio_rel)}?exp={exp}&sig={_media_sig(job_id, audio_rel, exp)}"
+    return {"available": True, "audio_url": url, "duration": data.get("duration", 0), "segments": data.get("segments", [])}
+
+
+@app.get("/api/jobs/{job_id}/media/{file_path:path}")
+def media_file(job_id: str, file_path: str, exp: int = 0, sig: str = "") -> FileResponse:
+    """Phát âm thanh gốc (hỗ trợ tua). Dùng chữ ký thay mật khẩu vì thẻ <audio> không gửi được header."""
+    if exp < time.time() or not hmac.compare_digest(sig, _media_sig(job_id, file_path, exp)):
+        raise HTTPException(status_code=403, detail="Liên kết âm thanh đã hết hạn. Hãy tải lại trang.")
+    out_dir = (JOBS_ROOT / job_id / "outputs").resolve()
+    target = (out_dir / file_path).resolve()
+    if not str(target).startswith(str(out_dir)) or not target.is_file() or ".media" not in target.parts:
+        raise HTTPException(status_code=404, detail="Không tìm thấy âm thanh.")
+    return FileResponse(path=str(target), media_type="audio/mp4")
+
+
 @app.get("/api/jobs/{job_id}/download/{file_path:path}")
 def download_file(
     job_id: str,
@@ -860,6 +912,6 @@ def download_all_zip(
     zip_path = work_dir / f"Media2MD_{job_id}.zip"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for f in sorted(out_dir.rglob("*")):
-            if f.is_file():
+            if f.is_file() and ".media" not in f.relative_to(out_dir).parts:
                 zf.write(f, arcname=str(f.relative_to(out_dir)))
     return FileResponse(path=str(zip_path), filename=f"Media2MD_{job_id}.zip", media_type="application/zip")

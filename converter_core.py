@@ -79,6 +79,7 @@ class ConvertOptions:
     overwrite: bool = False
     cancel_check: Callable[[], bool] | None = None
     beam_size: int = 5  # 1 = nhanh (greedy), 5 = kỹ hơn
+    keep_media: bool = False  # lưu âm thanh gốc + mốc thời gian để nghe lại giọng gốc
 
 
 class JobCancelled(Exception):
@@ -1069,6 +1070,7 @@ def _transcribe_media(
         fallback_text = ""
         used_engine = options.whisper_model
         detected_lang = None
+        seg_ends: list[float] = []
         try:
             import mlx_whisper
 
@@ -1083,6 +1085,7 @@ def _transcribe_media(
                 kwargs["initial_prompt"] = options.initial_prompt
             result = mlx_whisper.transcribe(str(wav_path), **kwargs)
             raw_segments = [(float(seg.get("start", 0.0)), (seg.get("text") or "").strip()) for seg in (result.get("segments") or [])]
+            seg_ends = [float(seg.get("end", seg.get("start", 0.0))) for seg in (result.get("segments") or [])]
             fallback_text = (result.get("text") or "").strip()
         except ImportError:
             from faster_whisper import WhisperModel
@@ -1111,6 +1114,7 @@ def _transcribe_media(
                 if options.cancel_check and options.cancel_check():
                     raise JobCancelled("Đã huỷ theo yêu cầu.")
                 raw_segments.append((float(s.start), (s.text or "").strip()))
+                seg_ends.append(float(s.end))
                 now = time.time()
                 if on_status and duration > 0 and now - last_report >= 3:
                     last_report = now
@@ -1125,7 +1129,36 @@ def _transcribe_media(
 
     clean_segments = [(s, t) for s, t in raw_segments if t and not any(p.match(t) for p in HALLUCINATION_PATTERNS)]
     body = _format_segments_markdown(clean_segments, options.include_timestamps) if clean_segments else f"## Nội dung chuyển đổi\n\n{fallback_text}"
-    return body, {"duration": format_timestamp(duration) if duration > 0 else "N/A", "model": used_engine, "language": detected_lang if options.language == "auto" and detected_lang else options.language}
+    meta = {"duration": format_timestamp(duration) if duration > 0 else "N/A", "model": used_engine, "language": detected_lang if options.language == "auto" and detected_lang else options.language}
+    if options.keep_media:
+        timed = []
+        for i, (st, txt) in enumerate(raw_segments):
+            if txt and not any(p.match(txt) for p in HALLUCINATION_PATTERNS):
+                en = seg_ends[i] if i < len(seg_ends) else st
+                timed.append({"s": round(st, 2), "e": round(max(en, st), 2), "t": " ".join(txt.split())})
+        meta["_segments"] = timed  # không ghi vào frontmatter, dùng cho chế độ nghe giọng gốc
+        meta["_duration_sec"] = duration
+    return body, meta
+
+
+def _save_media_sidecar(media_src: Path, output_dir: Path, stem: str, segments: list[dict], duration: float) -> None:
+    """Lưu âm thanh gốc (AAC 64kbps, 1 kênh) + mốc thời gian vào thư mục ẩn .media cạnh kết quả."""
+    if not segments:
+        return
+    media_dir = output_dir / ".media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+    audio_out = media_dir / f"{stem}.m4a"
+    try:
+        subprocess.run(
+            [_resolve_ffmpeg_bin(), "-y", "-i", str(media_src), "-vn", "-ac", "1", "-c:a", "aac", "-b:a", "64k",
+             "-movflags", "+faststart", "-loglevel", "error", str(audio_out)],
+            check=True, capture_output=True, timeout=3600,
+        )
+    except Exception:
+        audio_out.unlink(missing_ok=True)
+        return
+    (media_dir / f"{stem}.json").write_text(
+        json.dumps({"audio": audio_out.name, "duration": duration, "segments": segments}, ensure_ascii=False), encoding="utf-8")
 
 
 def _fetch_youtube_captions(video_id: str, language: str) -> tuple[list[tuple[float, str]], str] | None:
@@ -1249,6 +1282,11 @@ def convert_file(
     try:
         if cat in ("video", "audio"):
             body, extra_meta = _transcribe_media(source_path, opts, on_status=on_status)
+            segs, dur = extra_meta.pop("_segments", None), extra_meta.pop("_duration_sec", 0)
+            if segs:
+                if on_status:
+                    on_status("Đang lưu âm thanh gốc để nghe lại...")
+                _save_media_sidecar(source_path, output_dir, stem, segs, dur)
         else:
             if on_status:
                 on_status(f"Đang trích xuất tài liệu {source_path.name}...")
@@ -1321,6 +1359,11 @@ def convert_url(
                     on_status(f"Đang tải âm thanh từ {meta['platform']}...")
                 audio_file = _download_url_audio(clean_url, Path(tmp))
                 body, wmeta = _transcribe_media(audio_file, opts, on_status=on_status)
+                segs, dur = wmeta.pop("_segments", None), wmeta.pop("_duration_sec", 0)
+                if segs:
+                    if on_status:
+                        on_status("Đang lưu âm thanh gốc để nghe lại...")
+                    _save_media_sidecar(audio_file, output_dir, stem, segs, dur)
                 if meta["duration"] == "N/A" and wmeta.get("duration"):
                     meta["duration"] = wmeta["duration"]
                 method = f"yt-dlp + {wmeta.get('model', opts.whisper_model)}"
