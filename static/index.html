@@ -239,6 +239,10 @@
     .result-sticky { position: sticky; top: -20px; z-index: 6; background: var(--card); border-radius: var(--radius) var(--radius) 0 0; box-shadow: 0 1px 0 var(--border); }
     .result-head { display: flex; align-items: center; gap: 6px; padding: 6px 10px 6px 14px; background: #fafbfc; border-bottom: 1px solid var(--border); border-radius: var(--radius) var(--radius) 0 0; }
     .result-head .btn-sm { padding: 4px 10px; font-size: 12.5px; }
+    .result-head.with-tabs { padding-top: 0; padding-bottom: 0; min-height: 46px; background: #fff; }
+    .result-head.with-tabs .result-name { flex: 0 1 auto; max-width: 34%; font-size: 14px; color: var(--text); margin-right: 10px; }
+    .result-head.with-tabs .tabs { flex: 1 1 auto; min-width: 0; }
+    .result-head.with-tabs .tabs button { padding: 13px 10px 11px; white-space: nowrap; }
     .fulltext h3:first-of-type { font-size: 16.5px; }
     .fulltext .src-line { overflow-wrap: anywhere; font-size: 13px; }
     .fulltext p { margin: 8px 0; }
@@ -344,6 +348,10 @@
       .tabs { overflow-x: auto; scrollbar-width: none; }
       .tabs button { white-space: nowrap; flex-shrink: 0; }
       .tabbar { padding: 0 10px; gap: 0; }
+      .result-head.with-tabs { flex-wrap: wrap; padding-top: 6px; row-gap: 0; }
+      .result-head.with-tabs .result-name { flex: 1 1 0; max-width: none; }
+      .result-head.with-tabs .tabs { order: 10; flex-basis: 100%; margin: 0 -4px; }
+      .result-head.with-tabs .tabs button { padding: 9px 10px 8px; }
       .player { min-width: 0; gap: 6px; }
       .topbar { position: sticky; top: 0; z-index: 30; }
       .topbar-inner { flex-wrap: wrap; row-gap: 6px; }
@@ -1108,6 +1116,17 @@
       name.title = fname;
       head.appendChild(name);
 
+      // Tiêu đề ngắn gọn (AI đặt 1 lần từ bản tóm tắt, VD: "Binh pháp Tôn Tử")
+      const loadShortTitle = summary => {
+        if (!summary || name.dataset.short) return;
+        name.dataset.short = "1";
+        fetch(`/api/jobs/${jobId}/short-title`, { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ summary }) })
+          .then(r => r.ok ? r.json() : {}).then(d => {
+            if (!d.short_title) return;
+            name.textContent = d.short_title;
+            if (lastJobs.some(j => j.job_id === jobId && !j.short_title)) refreshJobs();
+          }).catch(() => {});
+      };
       let text = "";
       if (/\.(md|txt)$/i.test(f)) {
         const res = await fetch(url, { headers: authHeaders() });
@@ -1821,7 +1840,7 @@
           key: "sum", tabLabel: "Tóm tắt AI", btnLabel: "Tóm tắt", btnAgain: "Tóm tắt lại",
           busyLabel: "Đang tóm tắt...", busyText: "Đang tóm tắt ý chính...",
           endpoint: "/api/summarize", field: "summary", autoId: "autoSummary",
-          onDone: d => { note.textContent = d.truncated ? "Văn bản quá dài nên chỉ phần đầu được dùng để tóm tắt." : ""; },
+          onDone: d => { note.textContent = d.truncated ? "Văn bản quá dài nên chỉ phần đầu được dùng để tóm tắt." : ""; loadShortTitle(d.summary); },
           afterRender: pane => { addExplainButtons(pane); setTimeout(() => aiPrepare("sum"), 0); },
         });
         if (!isVietnamese(text)) {
@@ -1873,10 +1892,8 @@
       sticky.appendChild(head);
       card.appendChild(sticky);
       if (text) {
-        const tabbar = document.createElement("div");
-        tabbar.className = "tabbar";
-        tabbar.append(tabs);
-        sticky.append(tabbar);
+        head.insertBefore(tabs, name.nextSibling);  // tab nằm cùng dòng với tên video
+        head.classList.add("with-tabs");
         card.append(...Object.values(panes), note);
         if (SUMMARY_ON) card.append(buildQA());
         setTab(state.content.sum ? "sum" : state.content.tr ? "tr" : "full");
@@ -2091,7 +2108,7 @@
       main.className = "job-main";
       const t = document.createElement("div");
       t.className = "job-title";
-      t.textContent = j.title || j.job_id;
+      t.textContent = j.short_title || j.title || j.job_id;
       t.title = j.title || "";
       if (j.job_id === currentJobId) { const m = document.createElement("span"); m.className = "job-mine"; m.textContent = "• đang xem"; t.appendChild(m); }
       const sub = document.createElement("div");
@@ -2116,7 +2133,7 @@
         tag.textContent = j.category;
         tag.title = "Lọc theo chủ đề này";
         tag.onclick = e => { e.stopPropagation(); catFilter = j.category; renderHistory(); };
-        t.prepend(tag);
+        sub.prepend(tag);  // chủ đề nằm ở dòng phụ, nhường trọn dòng trên cho tên video
       }
       main.append(t, sub);
       if (j.status === "running") {
@@ -2172,7 +2189,7 @@
       const q = ($("jobsSearch").value || "").trim().toLowerCase();
       renderCatChips();
       const jobs = lastJobs.filter(j =>
-        (!q || (j.title || "").toLowerCase().includes(q) || (j.category || "").toLowerCase().includes(q)) &&
+        (!q || (j.title || "").toLowerCase().includes(q) || (j.short_title || "").toLowerCase().includes(q) || (j.category || "").toLowerCase().includes(q)) &&
         (catFilter === "" || (catFilter === NO_CAT ? !j.category : j.category === catFilter)));
       list.innerHTML = "";
       const active = jobs.filter(j => j.status === "running" || j.status === "queued");

@@ -77,6 +77,7 @@ class WebJob:
     out_dir: Path
     status: str = "queued"  # queued | running | done | error | cancelled
     title: str = ""
+    short_title: str = ""  # tiêu đề ngắn gọn do AI đặt (VD: Binh pháp Tôn Tử)
     category: str = ""  # chủ đề do người dùng đặt (VD: Học anh văn)
     sources: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
@@ -94,7 +95,7 @@ class WebJob:
 
     def meta(self) -> dict[str, Any]:
         return {
-            "job_id": self.job_id, "status": self.status, "title": self.title, "category": self.category, "sources": self.sources,
+            "job_id": self.job_id, "status": self.status, "title": self.title, "short_title": self.short_title, "category": self.category, "sources": self.sources,
             "files": self.files, "created_at": self.created_at, "started_at": self.started_at,
             "finished_at": self.finished_at, "progress": self.progress, "message": self.message,
             "params": self.params, "inputs": self.inputs,
@@ -156,7 +157,7 @@ def _load_jobs_from_disk() -> None:
             m = json.loads(jf.read_text(encoding="utf-8"))
             work_dir = jf.parent
             job = WebJob(job_id=m["job_id"], work_dir=work_dir, out_dir=work_dir / "outputs")
-            for k in ("status", "title", "category", "sources", "files", "created_at", "started_at", "finished_at", "progress", "message", "params", "inputs"):
+            for k in ("status", "title", "short_title", "category", "sources", "files", "created_at", "started_at", "finished_at", "progress", "message", "params", "inputs"):
                 if k in m:
                     setattr(job, k, m[k])
             ev_file = work_dir / "events.jsonl"
@@ -342,6 +343,43 @@ def _chunk_text(text: str, limit: int) -> list[str]:
     if buf.strip():
         chunks.append(buf)
     return chunks
+
+
+SHORT_TITLE_PROMPT = (
+    "Đặt một tiêu đề THẬT NGẮN bằng tiếng Việt (2–6 từ) cho video dưới đây, nêu đúng chủ đề chính, "
+    "ví dụ: 'Binh pháp Tôn Tử', 'Học tiếng Anh giao tiếp', 'Bí quyết quản lý dòng tiền'. "
+    "Không ghi lượt xem, tên nền tảng, dấu ngoặc kép hay dấu chấm cuối. Chỉ trả về đúng tiêu đề."
+)
+
+
+class ShortTitleRequest(BaseModel):
+    summary: str
+
+
+@app.post("/api/jobs/{job_id}/short-title")
+def short_title(
+    job_id: str,
+    req: ShortTitleRequest,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, str]:
+    """Tiêu đề ngắn cho video (tạo 1 lần từ bản tóm tắt rồi lưu lại, ai mở cũng thấy)."""
+    _verify_password(x_app_password)
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình.")
+    if job.short_title or len(job.files) != 1:
+        return {"short_title": job.short_title}
+    summary = _require_ai(req.summary)
+    try:
+        t = _call_llm(SHORT_TITLE_PROMPT, f"Tên tệp / tiêu đề gốc: {job.title}\n\nTÓM TẮT:\n{summary[:3000]}", timeout=60)
+    except HTTPException:
+        return {"short_title": ""}
+    t = " ".join(t.strip().splitlines()[0].split()).strip(" \"'“”*#.:-") if t.strip() else ""
+    if 0 < len(t) <= 80:
+        job.short_title = t
+        job.save()
+    return {"short_title": job.short_title}
 
 
 @app.post("/api/summarize")
@@ -1297,6 +1335,7 @@ def retry_job(
     job.cancel = threading.Event()
     job.status, job.files, job.progress, job.message = "queued", [], 0, "Đang chờ đến lượt"
     job.created_at, job.started_at, job.finished_at = time.time(), 0.0, 0.0
+    job.short_title = ""
     if not all(cc.is_url(x) for x in job.sources):
         job.title = job.sources[0] + (f" (+{len(job.sources) - 1})" if len(job.sources) > 1 else "")
     _attach_runner(job)
