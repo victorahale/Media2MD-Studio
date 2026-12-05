@@ -275,7 +275,7 @@ async def convert_stream(
     urls: str = Form(default=""),
     output_format: str = Form(default="both"),
     language: str = Form(default="vi"),
-    whisper_model: str = Form(default="small"),
+    whisper_model: str = Form(default="large-v3-turbo-fast"),
     include_timestamps: bool = Form(default=True),
     include_frontmatter: bool = Form(default=True),
     prefer_captions: bool = Form(default=True),
@@ -324,7 +324,8 @@ async def convert_stream(
     opts = cc.ConvertOptions(
         output_format=output_format if output_format in ("md", "txt", "both") else "both",
         language=language,
-        whisper_model=whisper_model,
+        whisper_model="large-v3-turbo" if whisper_model == "large-v3-turbo-fast" else whisper_model,
+        beam_size=5 if whisper_model == "large-v3-turbo" else 1,
         include_timestamps=include_timestamps,
         include_frontmatter=include_frontmatter,
         prefer_captions=prefer_captions,
@@ -346,7 +347,8 @@ async def convert_stream(
     def _worker() -> None:
         try:
             _emit({"type": "job", "job_id": job_id})
-            _emit({"type": "log", "message": f"Đã nhận {len(inputs)} nguồn đầu vào (Model: {whisper_model})."})
+            model_label = {"large-v3-turbo-fast": "Chuẩn · turbo, beam 1", "large-v3-turbo": "Kỹ · turbo, beam 5", "small": "Nháp · small, beam 1"}.get(whisper_model, whisper_model)
+            _emit({"type": "log", "message": f"Đã nhận {len(inputs)} nguồn đầu vào (Chất lượng: {model_label})."})
 
             def _on_status(msg: str) -> None:
                 _emit({"type": "log", "message": msg})

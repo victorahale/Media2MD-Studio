@@ -256,10 +256,9 @@
               <div>
                 <label class="label" for="whisperModel">Chất lượng nhận giọng nói</label>
                 <select id="whisperModel">
-                  <option value="large-v3-turbo" selected>Cao nhất (large-v3-turbo)</option>
-                  <option value="medium">Khá (medium)</option>
-                  <option value="small">Nhanh (small)</option>
-                  <option value="base">Rất nhanh (base)</option>
+                  <option value="large-v3-turbo-fast" selected>Chuẩn (turbo, nhanh — khuyên dùng)</option>
+                  <option value="large-v3-turbo">Kỹ (turbo, chậm hơn — giọng khó nghe)</option>
+                  <option value="small">Nháp (small, rất nhanh — kém chính xác)</option>
                 </select>
               </div>
             </div>
@@ -464,6 +463,7 @@
     function saveSettings() {
       const obj = {};
       SETTING_IDS.forEach(id => { const el = $(id); obj[id] = el.type === "checkbox" ? el.checked : el.value; });
+      obj.v2 = true;
       const st = store("localStorage");
       try { st && st.setItem(SETTINGS_KEY, JSON.stringify(obj)); } catch (_) {}
     }
@@ -474,7 +474,15 @@
     }
     (() => {
       const st = store("localStorage");
-      try { const raw = st && st.getItem(SETTINGS_KEY); if (raw) applySettings(JSON.parse(raw)); } catch (_) {}
+      try {
+        const raw = st && st.getItem(SETTINGS_KEY);
+        if (raw) {
+          const obj = JSON.parse(raw);
+          // Chuyển cài đặt cũ: menu chất lượng đã đổi, bỏ lựa chọn cũ để dùng mặc định mới
+          if (!obj.v2) { delete obj.whisperModel; obj.v2 = true; st.setItem(SETTINGS_KEY, JSON.stringify(obj)); }
+          applySettings(obj);
+        }
+      } catch (_) {}
     })();
     SETTING_IDS.forEach(id => $(id).addEventListener("change", () => { updateOptsBrief(); saveSettings(); }));
     updateOptsBrief();

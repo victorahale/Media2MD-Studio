@@ -78,6 +78,7 @@ class ConvertOptions:
     initial_prompt: str = DEFAULT_INITIAL_PROMPT
     overwrite: bool = False
     cancel_check: Callable[[], bool] | None = None
+    beam_size: int = 5  # 1 = nhanh (greedy), 5 = kỹ hơn
 
 
 class JobCancelled(Exception):
@@ -1096,7 +1097,7 @@ def _transcribe_media(
                 _FASTER_WHISPER_CACHE[fw_name] = model
             if on_status:
                 on_status(f"Đang bóc băng giọng nói ({format_timestamp(duration)})...")
-            fw_kwargs = {"condition_on_previous_text": False, "vad_filter": True}
+            fw_kwargs = {"condition_on_previous_text": False, "vad_filter": True, "beam_size": max(1, int(options.beam_size))}
             if options.language and options.language != "auto":
                 fw_kwargs["language"] = options.language
             if options.initial_prompt:
