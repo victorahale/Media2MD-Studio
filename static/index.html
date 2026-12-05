@@ -247,8 +247,11 @@
     .result-head .btn-sm { padding: 4px 10px; font-size: 12.5px; }
     .result-head.with-tabs { padding-top: 0; padding-bottom: 0; min-height: 46px; background: #fff; }
     .result-head.with-tabs .result-name { flex: 0 1 auto; max-width: 34%; font-size: 14px; color: var(--text); margin-right: 10px; }
-    .result-head.with-tabs .tabs { flex: 1 1 auto; min-width: 0; }
-    .result-head.with-tabs .tabs button { padding: 13px 10px 11px; white-space: nowrap; }
+    .result-head.with-tabs .tabs { flex: 0 1 auto; min-width: 0; align-self: center; background: #eef0f4; border-radius: 10px; padding: 3px; gap: 2px; margin-right: auto; overflow-x: auto; scrollbar-width: none; }
+    .result-head.with-tabs .tabs button { padding: 6px 14px; white-space: nowrap; border: none; border-radius: 8px; color: #475467; font-size: 13.5px; flex-shrink: 0; }
+    .result-head.with-tabs .tabs button:hover:not(.active) { background: #e2e5ec; color: var(--text); }
+    .result-head.with-tabs .tabs button.active { background: #fff; color: var(--primary); box-shadow: 0 1px 3px rgba(16,24,40,.14); border-bottom: none; }
+    .result-head.with-tabs .result-name { padding-right: 12px; border-right: 1px solid var(--border); }
     .fulltext h3:first-of-type { font-size: 16.5px; }
     .fulltext .src-line { overflow-wrap: anywhere; font-size: 13px; }
     .fulltext p { margin: 8px 0; }
@@ -356,8 +359,9 @@
       .tabbar { padding: 0 10px; gap: 0; }
       .result-head.with-tabs { flex-wrap: wrap; padding-top: 6px; row-gap: 0; }
       .result-head.with-tabs .result-name { flex: 1 1 0; max-width: none; }
-      .result-head.with-tabs .tabs { order: 10; flex-basis: 100%; margin: 0 -4px; }
-      .result-head.with-tabs .tabs button { padding: 9px 10px 8px; }
+      .result-head.with-tabs .tabs { order: 10; flex-basis: 100%; margin: 6px 0 8px; display: flex; }
+      .result-head.with-tabs .tabs button { flex: 1 0 auto; padding: 7px 10px; }
+      .result-head.with-tabs .result-name { border-right: none; }
       .player { min-width: 0; gap: 6px; }
       .topbar { position: sticky; top: 0; z-index: 30; }
       .topbar-inner { flex-wrap: wrap; row-gap: 6px; }
@@ -1515,6 +1519,14 @@
             a.audio.src = d.url;
             a.audio.load();
             a.marks = d.marks || [];
+            if (d.realigning) {  // máy chủ đang căn lại mốc câu (bài cũ): lát nữa lấy mốc mới, không cần tải lại trang
+              const again = (n) => setTimeout(() => {
+                if (a.key !== key) return;
+                fetch("/api/tts-summary", { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ job_id: jobId, chunks, check_only: true }) })
+                  .then(r => r.ok ? r.json() : {}).then(x => { if (a.key !== key || !x.marks) return; a.marks = x.marks; if (x.realigning && n < 6) again(n + 1); }).catch(() => {});
+              }, 30000);
+              again(1);
+            }
             a.state = "ready"; a.err = "";
             if (state.tab === tab) aiLabel();
             if (wasWaiting) toast({ sum: "Giọng AI cho bản tóm tắt đã sẵn sàng ✨", tr: "Giọng AI cho bản dịch đã sẵn sàng ✨", full: "Giọng AI cho toàn văn đã sẵn sàng ✨" }[tab] || "Giọng AI đã sẵn sàng ✨", 5000);

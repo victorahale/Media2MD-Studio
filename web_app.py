@@ -893,6 +893,7 @@ def _align_marks(pcm: bytes, est: list[float], lens: list[int] | None = None) ->
 
 
 _ALIGN_LOCK = threading.Lock()
+_REALIGNING: set[str] = set()
 
 
 def _norm_words(t: str) -> list[str]:
@@ -958,28 +959,59 @@ def _whisper_align(pcm: bytes, chunks: list[str]) -> list[float] | None:
     for blk in sm.get_matching_blocks():
         for k in range(blk.size):
             match[blk.a + k] = blk.b + k
-    first_word = {}
+    first_word: dict[int, int] = {}
     for i, ci in enumerate(owner):
         first_word.setdefault(ci, i)
+    # tốc độ đọc trung bình (giây / từ) để lùi từ một từ khớp giữa câu về đầu câu
+    total = len(pcm) / 2 / 24000
+    sec_per_word = max(0.15, min(0.6, (times[-1] - times[0]) / max(1, len(theirs) - 1))) if len(theirs) > 1 else 0.3
     out: list[float | None] = [None] * n
     for ci in range(n):
         if ci not in first_word:
             continue
         start = first_word[ci]
-        end = first_word.get(ci + 1, len(ours)) if ci + 1 in first_word else len(ours)
-        for k in range(start, min(end, start + 4)):  # từ đầu câu (hoặc 1–3 từ kế tiếp) phải khớp
+        end = next((first_word[c] for c in range(ci + 1, n) if c in first_word), len(ours))
+        # lấy vài từ khớp sớm nhất trong câu, mỗi từ cho 1 ước lượng "đầu câu", chọn trung vị cho chắc
+        guesses = []
+        for k in range(start, end):
             if k in match:
-                t = times[match[k]]
-                if k > start and match[k] > 0:  # lùi về từ đầu câu theo tỉ lệ
-                    t = times[max(0, match[k] - (k - start))]
-                out[ci] = max(0.0, t - 0.12)
-                break
+                j = match[k]
+                back = k - start  # số từ đứng trước trong câu
+                jb = j - back
+                if back == 0:
+                    guesses.append(times[j])
+                elif jb >= 0 and back <= 6:
+                    guesses.append(times[jb])  # từ nhận dạng ở vị trí tương ứng đầu câu
+                else:
+                    guesses.append(times[j] - back * sec_per_word)
+                if len(guesses) >= 3:
+                    break
+        if guesses:
+            guesses.sort()
+            out[ci] = max(0.0, guesses[len(guesses) // 2] - 0.12)
     hits = [k for k in range(n) if out[k] is not None]
-    if len(hits) < max(2, int(n * 0.6)):
-        print(f"[tts] Căn mốc bằng nhận giọng nói chỉ khớp {len(hits)}/{n} câu, dùng cách dự phòng.", flush=True)
+    if len(hits) < max(2, int(n * 0.4)):
+        print(f"[tts] Căn mốc bằng nhận giọng nói chỉ khớp {len(hits)}/{n} câu, dùng cách dự phòng. "
+              f"Nghe được: {' '.join(theirs[:40])!r} | Văn bản: {' '.join(ours[:40])!r}", flush=True)
         return None
+    # bỏ các mốc đi lùi (khớp nhầm): giữ dãy tăng dần dài nhất
+    idx = hits
+    best_len = [1] * len(idx)
+    prev = [-1] * len(idx)
+    for x in range(len(idx)):
+        for y in range(x):
+            if out[idx[y]] < out[idx[x]] and best_len[y] + 1 > best_len[x]:
+                best_len[x], prev[x] = best_len[y] + 1, y
+    x = max(range(len(idx)), key=lambda t: best_len[t])
+    keep = set()
+    while x != -1:
+        keep.add(idx[x])
+        x = prev[x]
+    for k in hits:
+        if k not in keep:
+            out[k] = None
+    print(f"[tts] Căn mốc bằng nhận giọng nói: khớp {len(keep)}/{n} câu.", flush=True)
     out[0] = 0.0 if out[0] is None else out[0]
-    total = len(pcm) / 2 / 24000
     res: list[float] = []
     for k in range(n):  # câu không khớp: nội suy giữa 2 câu khớp gần nhất theo số chữ
         if out[k] is None:
@@ -1092,7 +1124,7 @@ def _build_summary_tts(tts_dir: Path, chunks: list[str]) -> tuple[Path, Path]:
         for f in tts_dir.glob(f"sum_{key}_*.pcm"):
             f.unlink(missing_ok=True)
         marks = _best_marks(bytes(pcm_all), marks, chunks)
-        meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000, "v": 3,
+        meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000, "v": 4,
                                          "provider": "azure" if use_azure else "gemini"}), encoding="utf-8")
         (tts_dir / f"sum_{key}.pending.json").unlink(missing_ok=True)
     return audio_path, meta_path
@@ -1183,21 +1215,30 @@ def tts_summary(
             raise HTTPException(status_code=429, detail=_DAILY_MSG)
         raise HTTPException(status_code=429, detail=f"Giọng AI đang quá giới hạn mỗi phút (429), máy chủ sẽ tự thử lại sau ít phút. {qe.raw[:200]}")
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    if meta.get("v") != 3:  # giọng AI tạo từ bản cũ: căn lại mốc câu cho khớp (1 lần, không tốn API)
-        try:
-            r = subprocess.run([cc._resolve_ffmpeg_bin(), "-loglevel", "error", "-i", str(audio_path), "-f", "s16le", "-ac", "1", "-ar", "24000", "pipe:1"],
-                               capture_output=True, check=True, timeout=300)
-            if len(meta["marks"]) == len(chunks):
-                meta["marks"] = _best_marks(r.stdout, meta["marks"], chunks)
-            meta["v"] = 3
-            meta_path.write_text(json.dumps(meta), encoding="utf-8")
-        except Exception:
-            pass
+    if meta.get("v") != 4 and len(meta.get("marks", [])) == len(chunks) and audio_path.name not in _REALIGNING:
+        # Giọng AI tạo từ bản cũ: căn lại mốc câu ở chế độ chạy ngầm (1 lần, không tốn API) — vẫn nghe được ngay
+        _REALIGNING.add(audio_path.name)
+
+        def realign(audio_path=audio_path, meta_path=meta_path, chunks=chunks) -> None:
+            try:
+                m = json.loads(meta_path.read_text(encoding="utf-8"))
+                r = subprocess.run([cc._resolve_ffmpeg_bin(), "-loglevel", "error", "-i", str(audio_path), "-f", "s16le", "-ac", "1", "-ar", "24000", "pipe:1"],
+                                   capture_output=True, check=True, timeout=300)
+                m["marks"] = _best_marks(r.stdout, m["marks"], chunks)
+                m["v"] = 4
+                meta_path.write_text(json.dumps(m), encoding="utf-8")
+                print(f"[tts] Đã căn lại mốc câu: {audio_path.name}", flush=True)
+            except Exception as exc:
+                print(f"[tts] Căn lại mốc câu lỗi: {exc}", flush=True)
+            finally:
+                _REALIGNING.discard(audio_path.name)
+
+        threading.Thread(target=realign, daemon=True).start()
     rel = f"tts/{audio_path.name}"
     exp = int(time.time()) + 12 * 3600
     from urllib.parse import quote
     return {"url": f"/api/jobs/{req.job_id}/ai-audio/{quote(rel)}?exp={exp}&sig={_media_sig(req.job_id, 'ai/' + rel, exp)}",
-            "marks": meta["marks"], "duration": meta["duration"]}
+            "marks": meta["marks"], "duration": meta["duration"], "realigning": audio_path.name in _REALIGNING}
 
 
 def _audio_response(target: Path, media_type: str, fmt: str, dl: str) -> FileResponse:
