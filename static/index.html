@@ -949,7 +949,7 @@
 
     /* ---------- Chuyển đổi ---------- */
     const JOB_KEY = "m2m_job";
-    let fileIdx = 1, fileTotal = 1, pollTimer = null, jobFinished = false;
+    let fileIdx = 1, fileTotal = 1, pollTimer = null, jobFinished = false, streamCtrl = null;
 
     function saveJob(id) { const s = store("localStorage"); try { id ? s.setItem(JOB_KEY, id) : s.removeItem(JOB_KEY); } catch (_) {} }
     function loadJob() { const s = store("localStorage"); try { return s.getItem(JOB_KEY) || ""; } catch (_) { return ""; } }
@@ -1056,6 +1056,7 @@
 
     // Tải lại trang: lấy lại tiến trình gần nhất (đang chạy hoặc đã xong)
     async function resumeJob() {
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
       const id = loadJob();
       if (!id) return;
       let since = 0;
@@ -1088,6 +1089,13 @@
       poll();
     }
 
+    // Mở lại trang trên điện thoại (bật màn hình / quay lại tab): đồng bộ lại tiến độ
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible" || !currentJobId || jobFinished) return;
+      if (streamCtrl) { streamCtrl.abort(); streamCtrl = null; }  // luồng cũ có thể đã chết khi máy ngủ
+      else resumeJob();
+    });
+
     async function startConvert() {
       if (!pickedFiles.length && !$("urlList").value.trim()) {
         return alert("Hãy chọn tệp hoặc dán link trước khi chuyển đổi.");
@@ -1115,7 +1123,8 @@
       if (window.innerWidth <= 900) $("mainPane").scrollIntoView({ behavior: "smooth" });
 
       try {
-        const res = await fetch("/api/convert-stream", { method: "POST", headers: authHeaders(), body: fd });
+        streamCtrl = new AbortController();
+        const res = await fetch("/api/convert-stream", { method: "POST", headers: authHeaders(), body: fd, signal: streamCtrl.signal });
         if (handleAuthFail(res)) return;
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
@@ -1138,10 +1147,12 @@
           }
         }
       } catch (err) {
+        if (err.name === "AbortError" && currentJobId) return;  // chủ động ngắt để chuyển sang theo dõi định kỳ
         appendLog("LỖI: " + err.message);
         setStatus("Lỗi: " + err.message);
         setDot("error");
       } finally {
+        streamCtrl = null;
         if (!jobFinished) {
           // Mất kết nối giữa chừng nhưng máy chủ vẫn chạy: chuyển sang theo dõi định kỳ
           if (currentJobId) resumeJob();
