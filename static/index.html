@@ -267,6 +267,7 @@
               <label><input type="checkbox" id="includeFrontmatter" checked /> Thêm thông tin nguồn (YAML)</label>
               <label><input type="checkbox" id="includeTimestamps" /> Kèm mốc thời gian</label>
               <label><input type="checkbox" id="preferCaptions" /> Dùng phụ đề YouTube nếu có</label>
+              <label id="autoSummaryRow" hidden><input type="checkbox" id="autoSummary" checked /> Tự động tóm tắt ý chính khi xong</label>
             </div>
             <div class="opts-foot">
               <span class="hint">Tự lưu trên trình duyệt này</span>
@@ -415,6 +416,7 @@
       let cfg = {};
       try { cfg = await (await fetch("/api/config")).json(); } catch (_) {}
       SUMMARY_ON = !!cfg.summary_enabled;
+      $("autoSummaryRow").hidden = !SUMMARY_ON;
       if (cfg.max_upload_mb) {
         $("limitHint").textContent = ` · tối đa ${cfg.max_upload_mb >= 1000 ? (cfg.max_upload_mb / 1000).toFixed(0) + " GB" : cfg.max_upload_mb + " MB"}/tệp`;
       }
@@ -437,7 +439,7 @@
     }
     /* ---------- Lưu tuỳ chọn trên trình duyệt ---------- */
     const SETTINGS_KEY = "m2m_settings";
-    const SETTING_IDS = ["outputFormat", "language", "whisperModel", "scanLimit", "includeFrontmatter", "includeTimestamps", "preferCaptions"];
+    const SETTING_IDS = ["outputFormat", "language", "whisperModel", "scanLimit", "includeFrontmatter", "includeTimestamps", "preferCaptions", "autoSummary"];
     const DEFAULTS = {};
     SETTING_IDS.forEach(id => { const el = $(id); DEFAULTS[id] = el.type === "checkbox" ? el.checked : el.value; });
 
@@ -595,6 +597,15 @@
       return out.join("");
     }
 
+    // Lưu bản tóm tắt để tải lại trang không phải gọi AI lần nữa
+    const SUM_PREFIX = "m2m_sum_";
+    function sumCacheGet(k) { const st = store("localStorage"); try { return JSON.parse(st.getItem(SUM_PREFIX + k) || "null"); } catch (_) { return null; } }
+    function sumCacheSet(k, v) { const st = store("localStorage"); try { st.setItem(SUM_PREFIX + k, JSON.stringify(v)); } catch (_) {} }
+    function sumCacheClear() {
+      const st = store("localStorage");
+      try { Object.keys(st).filter(k => k.startsWith(SUM_PREFIX)).forEach(k => st.removeItem(k)); } catch (_) {}
+    }
+
     async function renderResult(jobId, f) {
       const url = `/api/jobs/${jobId}/download/${encodeURIComponent(f)}`;
       const fname = f.split("/").pop();
@@ -615,6 +626,7 @@
       }
 
       const state = { tab: "full", summary: "" };
+      let runSummary = null;
       const tabs = document.createElement("div");
       tabs.className = "tabs";
       tabs.hidden = true;
@@ -650,9 +662,23 @@
           const sumBtn = document.createElement("button");
           sumBtn.className = "btn-ghost btn-sm";
           sumBtn.textContent = "Tóm tắt";
-          sumBtn.onclick = async () => {
+          const cacheKey = `${jobId}_${f}`;
+          const showSummary = data => {
+            state.summary = data.summary;
+            sumPane.innerHTML = miniMarkdown(data.summary);
+            note.textContent = data.truncated ? "Văn bản quá dài nên chỉ phần đầu được dùng để tóm tắt." : "";
+            tabs.hidden = false;
+            setTab("sum");
+            sumBtn.textContent = "Tóm tắt lại";
+          };
+          runSummary = async (auto = false) => {
             sumBtn.disabled = true;
             sumBtn.textContent = "Đang tóm tắt...";
+            if (!state.summary) {
+              tabs.hidden = false;
+              sumPane.innerHTML = '<p class="hint">Đang tóm tắt ý chính...</p>';
+              setTab("sum");
+            }
             try {
               const res = await fetch("/api/summarize", {
                 method: "POST",
@@ -662,19 +688,29 @@
               if (handleAuthFail(res)) return;
               const data = await res.json().catch(() => ({}));
               if (!res.ok) throw new Error(data.detail || `Lỗi máy chủ (${res.status})`);
-              state.summary = data.summary;
-              sumPane.innerHTML = miniMarkdown(data.summary);
-              note.textContent = data.truncated ? "Văn bản quá dài nên chỉ phần đầu được dùng để tóm tắt." : "";
-              tabs.hidden = false;
-              setTab("sum");
-              sumBtn.textContent = "Tóm tắt lại";
+              sumCacheSet(cacheKey, { summary: data.summary, truncated: !!data.truncated });
+              showSummary(data);
             } catch (err) {
-              alert(err.message);
+              if (!auto) alert(err.message);
+              if (state.summary) {
+                sumPane.innerHTML = miniMarkdown(state.summary);
+              } else {
+                sumPane.innerHTML = "";
+                const p = document.createElement("p");
+                p.className = "hint";
+                p.textContent = "Chưa tóm tắt được: " + err.message + " — bấm “Tóm tắt” để thử lại.";
+                sumPane.appendChild(p);
+              }
               sumBtn.textContent = state.summary ? "Tóm tắt lại" : "Tóm tắt";
             } finally {
               sumBtn.disabled = false;
             }
           };
+          sumBtn.onclick = () => runSummary(false);
+          const cached = sumCacheGet(cacheKey);
+          if (cached) { showSummary(cached); runSummary = null; }
+          else if (!$("autoSummary").checked) runSummary = null;
+          else { const r = runSummary; runSummary = () => r(true); sumBtn.onclick = () => r(false); }
           head.appendChild(sumBtn);
         }
         const copyBtn = document.createElement("button");
@@ -696,8 +732,9 @@
 
       card.appendChild(head);
       if (text) card.append(tabs, ta, sumPane, note);
-      setTab("full");
+      if (!state.summary) setTab("full");
       $("previewBox").appendChild(card);
+      return runSummary;
     }
 
     /* ---------- Quét kênh ---------- */
@@ -760,7 +797,13 @@
 
     async function showFiles(jobId, files) {
       if (files && files.length > 1) $("zipBtn").hidden = false;
-      for (const f of files || []) await renderResult(jobId, f);
+      const pending = [];
+      for (const f of files || []) {
+        const run = await renderResult(jobId, f);
+        if (run) pending.push(run);
+      }
+      // Hiện hết kết quả trước, rồi lần lượt tóm tắt từng tệp
+      for (const run of pending) await run();
     }
 
     // Xử lý một sự kiện tiến độ (dùng chung cho luồng trực tiếp và khi tải lại trang)
@@ -875,6 +918,7 @@
       fd.append("max_items", $("scanLimit").value);
 
       saveJob("");
+      sumCacheClear();
       resetResultArea("Đang kết nối máy chủ...");
       setRunning(true);
       jobFinished = false;
