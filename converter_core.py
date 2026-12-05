@@ -1038,6 +1038,17 @@ def _format_segments_markdown(segments: list[tuple[float, str]], include_timesta
 _FASTER_WHISPER_CACHE: dict[str, object] = {}
 
 
+def _fmt_eta(sec: float) -> str:
+    sec = max(0, int(sec))
+    if sec < 60:
+        return f"{max(sec, 5)} giây"
+    m, s_ = divmod(sec, 60)
+    if m < 60:
+        return f"{m} phút" + (f" {s_} giây" if m < 5 and s_ else "")
+    h, m = divmod(m, 60)
+    return f"{h} giờ {m} phút"
+
+
 def _transcribe_media(
     path: Path,
     options: ConvertOptions,
@@ -1085,7 +1096,22 @@ def _transcribe_media(
             if options.initial_prompt:
                 fw_kwargs["initial_prompt"] = options.initial_prompt
             segs, _ = model.transcribe(str(wav_path), **fw_kwargs)
-            raw_segments = [(float(s.start), (s.text or "").strip()) for s in segs]
+            raw_segments = []
+            t_start = time.time()
+            last_report = 0.0
+            for s in segs:
+                raw_segments.append((float(s.start), (s.text or "").strip()))
+                now = time.time()
+                if on_status and duration > 0 and now - last_report >= 3:
+                    last_report = now
+                    done = min(float(s.end), duration)
+                    pct = int(done / duration * 100)
+                    elapsed = now - t_start
+                    eta = ""
+                    if done > 0 and elapsed > 5 and pct < 99:
+                        remain = elapsed / done * (duration - done)
+                        eta = f" · còn khoảng {_fmt_eta(remain)}"
+                    on_status(f"Đang bóc băng: {pct}% ({format_timestamp(done)}/{format_timestamp(duration)}){eta}")
 
     clean_segments = [(s, t) for s, t in raw_segments if t and not any(p.match(t) for p in HALLUCINATION_PATTERNS)]
     body = _format_segments_markdown(clean_segments, options.include_timestamps) if clean_segments else f"## Nội dung chuyển đổi\n\n{fallback_text}"
