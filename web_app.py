@@ -368,6 +368,129 @@ def translate(
     return _ai_cached(req, "translation", compute)
 
 
+EXPLAIN_PROMPT = (
+    "Bạn là trợ lý giải thích nội dung video cho người Việt. Người dùng gửi TOÀN VĂN (bản ghi lời nói, có thể có lỗi "
+    "nhận dạng giọng nói) và MỘT Ý trích từ bản tóm tắt. Hãy giải thích ý đó cho dễ hiểu bằng tiếng Việt, CHỈ dựa vào toàn văn: "
+    "nói rõ ý nghĩa, nêu ví dụ / câu chuyện / số liệu cụ thể có trong video liên quan tới ý đó. "
+    "Viết ngắn gọn 3–6 câu hoặc vài gạch đầu dòng (Markdown, không dùng tiêu đề). "
+    'Trả về DUY NHẤT một đối tượng JSON: {"explanation": "<markdown>", "quotes": ["<câu 1>", "<câu 2>"]}. '
+    "quotes gồm 1–2 đoạn chép NGUYÊN VĂN, đúng từng chữ, từ toàn văn (mỗi đoạn 1–2 câu) liên quan nhất tới ý đó."
+)
+ASK_PROMPT = (
+    "Bạn là trợ lý trả lời câu hỏi về một video cho người Việt. Người dùng gửi TOÀN VĂN (bản ghi lời nói, có thể có lỗi "
+    "nhận dạng giọng nói) và một CÂU HỎI. Trả lời bằng tiếng Việt, ngắn gọn, dễ hiểu, CHỈ dựa vào toàn văn. "
+    "Nếu video không nhắc tới điều được hỏi, nói rõ là video không đề cập (có thể gợi ý điều gần nhất mà video có nói). "
+    'Trả về DUY NHẤT một đối tượng JSON: {"answer": "<markdown>", "quotes": ["<câu 1>", "<câu 2>"]}. '
+    "quotes gồm 0–2 đoạn chép NGUYÊN VĂN, đúng từng chữ, từ toàn văn làm căn cứ cho câu trả lời."
+)
+
+
+def _llm_json(system_prompt: str, user_text: str) -> dict[str, Any]:
+    raw = _call_llm(system_prompt, user_text)
+    t = raw.strip()
+    if t.startswith("```"):
+        t = t.strip("`")
+        t = t[t.find("\n") + 1:] if "\n" in t else t
+    a, b = t.find("{"), t.rfind("}")
+    if a != -1 and b > a:
+        try:
+            data = json.loads(t[a:b + 1])
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {"_raw": raw}  # AI không trả JSON: dùng nguyên văn trả lời
+
+
+def _clean_quotes(q: Any) -> list[str]:
+    if not isinstance(q, list):
+        return []
+    return [str(x).strip() for x in q if str(x).strip()][:3]
+
+
+class ExplainRequest(BaseModel):
+    text: str
+    point: str
+    job_id: str = ""
+    file: str = ""
+    force: bool = False
+
+
+class AskRequest(BaseModel):
+    text: str
+    question: str
+    job_id: str = ""
+    file: str = ""
+
+
+@app.post("/api/explain")
+def explain(
+    req: ExplainRequest,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Giải thích chi tiết một ý trong bản tóm tắt, kèm trích đoạn gốc."""
+    _verify_password(x_app_password)
+    text = _require_ai(req.text)
+    point = (req.point or "").strip()[:2000]
+    if not point:
+        raise HTTPException(status_code=400, detail="Thiếu ý cần giải thích.")
+    import hashlib
+    kind = "explain_" + hashlib.sha1(point.encode("utf-8")).hexdigest()[:12]
+    sreq = SummarizeRequest(text=text, job_id=req.job_id, file=req.file, force=req.force)
+
+    def compute() -> dict[str, Any]:
+        data = _llm_json(EXPLAIN_PROMPT, f"TOÀN VĂN:\n{text[:SUMMARY_MAX_CHARS]}\n\nÝ CẦN GIẢI THÍCH:\n{point}")
+        return {"explanation": str(data.get("explanation") or data.get("_raw") or "").strip(), "quotes": _clean_quotes(data.get("quotes"))}
+
+    return _ai_cached(sreq, kind, compute)
+
+
+def _qa_path(job_id: str, file: str) -> Path | None:
+    return _ai_cache_path(job_id, file, "qa")
+
+
+@app.get("/api/qa")
+def qa_history(
+    job_id: str = "",
+    file: str = "",
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _verify_password(x_app_password)
+    path = _qa_path(job_id, file)
+    items: list[dict[str, Any]] = []
+    if path and path.exists():
+        try:
+            items = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            items = []
+    return {"items": items}
+
+
+@app.post("/api/ask")
+def ask(
+    req: AskRequest,
+    x_app_password: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Hỏi đáp tự do về nội dung video; lưu lại để lần sau mở vẫn thấy."""
+    _verify_password(x_app_password)
+    text = _require_ai(req.text)
+    question = (req.question or "").strip()[:1000]
+    if not question:
+        raise HTTPException(status_code=400, detail="Hãy nhập câu hỏi.")
+    data = _llm_json(ASK_PROMPT, f"TOÀN VĂN:\n{text[:SUMMARY_MAX_CHARS]}\n\nCÂU HỎI:\n{question}")
+    item = {"question": question, "answer": str(data.get("answer") or data.get("_raw") or "").strip(),
+            "quotes": _clean_quotes(data.get("quotes")), "at": time.time()}
+    path = _qa_path(req.job_id, req.file)
+    if path:
+        try:
+            items = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+            items.append(item)
+            path.write_text(json.dumps(items[-50:], ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+    return item
+
+
 @app.get("/", response_class=HTMLResponse)
 def home() -> HTMLResponse:
     index_file = STATIC_DIR / "index.html"

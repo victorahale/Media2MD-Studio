@@ -208,9 +208,14 @@
     .progress-fill { height: 100%; width: 0%; background: var(--primary); transition: width .3s; }
     .result { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); margin-bottom: 16px; }
     /* Đầu thẻ (tên, nút, tab, thanh nghe) dính trên cùng khi cuộn: chỉ còn 1 thanh cuộn của trang */
-    .result-sticky { position: sticky; top: 0; z-index: 6; background: var(--card); border-radius: var(--radius) var(--radius) 0 0; box-shadow: 0 1px 0 var(--border); }
+    .result-sticky { position: sticky; top: -20px; z-index: 6; background: var(--card); border-radius: var(--radius) var(--radius) 0 0; box-shadow: 0 1px 0 var(--border); }
     .result-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: #fafbfc; border-bottom: 1px solid var(--border); border-radius: var(--radius) var(--radius) 0 0; }
-    .fulltext { padding: 16px 18px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.7; color: #344054; }
+    .fulltext h3:first-of-type { font-size: 16.5px; }
+    .fulltext .src-line { overflow-wrap: anywhere; font-size: 13px; }
+    .fulltext p { margin: 8px 0; }
+    .meta-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+    .meta-chip { background: #f2f4f7; border-radius: 99px; padding: 3px 10px; font-size: 12.5px; color: #475467; }
+    .meta-chip b { font-weight: 600; color: var(--text); margin-right: 2px; }
     .result-name { flex: 1; font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .result textarea { border: none; border-radius: 0; min-height: 380px; font-size: 13.5px; line-height: 1.6; box-shadow: none; }
     .tabs { display: flex; gap: 4px; padding: 8px 12px 0; border-bottom: 1px solid var(--border); background: #fafbfc; }
@@ -227,6 +232,37 @@
     .speakable .sen { cursor: pointer; border-radius: 4px; transition: background .15s; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
     .speakable .sen:hover { background: #eef3ff; }
     .speakable .sen.reading { background: #fff3bf; box-shadow: 0 0 0 2px #fff3bf; transition: none; }
+    .xbtn { display: inline-flex; align-items: center; gap: 3px; margin-left: 6px; padding: 1px 8px; border-radius: 99px; border: 1px solid #c7d7fe; background: #fff; color: var(--primary); font-size: 12px; font-weight: 600; vertical-align: 1px; opacity: .75; }
+    .xbtn:hover, .xbtn.open { opacity: 1; background: var(--primary-soft); }
+    @media (hover: hover) { li:not(:hover) > .xbtn:not(.open) { opacity: .5; } }
+    .xbox { margin: 10px 0 6px; padding: 12px 14px; background: #f8faff; border: 1px solid #dbe5ff; border-left: 3px solid var(--primary); border-radius: 8px; font-size: 14.5px; line-height: 1.7; }
+    .xbox-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+    .xbox-head strong { flex: 1; font-size: 13px; color: var(--primary); }
+    .xbox ul { padding-left: 18px; margin: 4px 0; }
+    .xbox p { margin: 4px 0; }
+    .xsen, .qsen { cursor: pointer; border-radius: 4px; }
+    .xsen:hover { background: #eef3ff; }
+    .xsen.reading { background: #fff3bf; box-shadow: 0 0 0 2px #fff3bf; }
+    .btn-play.sm { padding: 4px 12px 4px 6px; font-size: 12.5px; }
+    .btn-play.sm .ic { width: 18px; height: 18px; }
+    .quotes { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+    .quote { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+    .quote-text { font-style: italic; color: #475467; font-size: 13.5px; }
+    .link-btn { background: none; border: none; padding: 2px 0 0; color: var(--primary); font-size: 12.5px; font-weight: 600; }
+    .link-btn:hover { text-decoration: underline; }
+    .sen.flash { background: #ffe58f !important; box-shadow: 0 0 0 3px #ffe58f; transition: background 1.5s; }
+    .qa { border-top: 1px solid var(--border); padding: 16px 20px 18px; background: #fcfcfd; border-radius: 0 0 var(--radius) var(--radius); }
+    .qa-title { font-weight: 650; font-size: 14px; margin-bottom: 4px; }
+    .qa-item { margin: 12px 0; }
+    .qa-q { display: inline-block; background: var(--primary); color: #fff; border-radius: 14px 14px 4px 14px; padding: 6px 12px; font-size: 14px; margin-left: auto; }
+    .qa-qrow { display: flex; }
+    .qa-a { margin-top: 6px; background: #fff; border: 1px solid var(--border); border-radius: 14px 14px 14px 4px; padding: 10px 14px; font-size: 14.5px; line-height: 1.7; }
+    .qa-a p { margin: 4px 0; } .qa-a ul { padding-left: 18px; margin: 4px 0; }
+    .qa-form { display: flex; gap: 8px; margin-top: 10px; }
+    .qa-form input { flex: 1; }
+    .qa-suggest { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .qa-suggest button { background: #fff; border: 1px solid var(--border); border-radius: 99px; padding: 4px 10px; font-size: 12.5px; font-weight: 500; color: #475467; }
+    .qa-suggest button:hover { border-color: var(--primary); color: var(--primary); }
     .seek-pos { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 42px; text-align: right; }
     .btn-play { display: inline-flex; align-items: center; gap: 8px; background: var(--primary); color: #fff; border-radius: 99px; padding: 7px 16px 7px 12px; font-size: 13.5px; }
     .btn-play:hover { background: var(--primary-hover); }
@@ -791,8 +827,19 @@
       }
       return out.filter(c => /\p{L}/u.test(c));
     }
+    // Đọc vài thông tin từ YAML frontmatter để hiện gọn đầu toàn văn
+    function frontMeta(md) {
+      const m = md.match(/^---\n([\s\S]*?)\n---\n/);
+      if (!m) return {};
+      const o = {};
+      for (const line of m[1].split("\n")) {
+        const kv = line.match(/^([a-z_]+):\s*"?(.*?)"?\s*$/i);
+        if (kv) o[kv[1]] = kv[2];
+      }
+      return o;
+    }
     // Hiển thị Markdown + chia câu: mỗi câu bọc trong <span class="sen" data-i> để tô sáng / bấm nghe
-    function renderSpeakable(md) {
+    function renderSpeakable(md, cls = "sen") {
       const out = [], chunks = [];
       let depth = 0;
       const setDepth = d => { while (depth < d) { out.push("<ul>"); depth++; } while (depth > d) { out.push("</ul>"); depth--; } };
@@ -815,7 +862,7 @@
           const say = plain(seg) + (tail || "");
           if (!/\p{L}/u.test(say)) return inline(seg);
           const i = chunks.push(say.trim()) - 1;
-          return `<span class="sen" data-i="${i}">${inline(seg)}</span>`;
+          return `<span class="${cls}" data-i="${i}">${inline(seg)}</span>`;
         }).join("");
       };
       const body = md.replace(/^---\n[\s\S]*?\n---\n/, "");
@@ -830,8 +877,9 @@
         if (!line) continue;
         setDepth(0);
         const h = line.match(/^#{1,6}\s+(.*)$/);
+        if (h && /^Nội dung chuyển đổi$/i.test(h[1].trim())) continue;  // tiêu đề do công cụ tự thêm
         if (h) out.push(`<h3>${sentences(h[1], /[.!?…:]$/.test(h[1]) ? "" : ".")}</h3>`);
-        else if (/^>\s?/.test(line)) out.push(`<p class="hint">${sentences(line.replace(/^>\s?/, ""))}</p>`);
+        else if (/^>\s?/.test(line)) out.push(`<p class="hint src-line">${inline(line.replace(/^>\s?/, ""))}</p>`);
         else out.push(`<p>${sentences(line)}</p>`);
       }
       setDepth(0);
@@ -885,6 +933,51 @@
       return true;
     }
 
+    /* ---------- Giải thích chi tiết từng ý + Hỏi đáp về video ---------- */
+    const normTxt = t => t.toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+    // Tìm câu trong toàn văn khớp nhất với một trích dẫn
+    function findQuote(pane, quote) {
+      const sens = [...pane.querySelectorAll(".sen")];
+      if (!sens.length) return null;
+      const q = normTxt(quote);
+      const head = q.slice(0, 40);
+      let hit = sens.find(el => normTxt(el.textContent).includes(q)) || sens.find(el => q.includes(normTxt(el.textContent)) && normTxt(el.textContent).length > 20);
+      if (hit) return hit;
+      hit = sens.find(el => normTxt(el.textContent).includes(head));
+      if (hit) return hit;
+      // Trích dẫn có thể vắt qua 2 câu: ghép từng cặp câu liền nhau
+      for (let i = 0; i < sens.length - 1; i++) {
+        if ((normTxt(sens[i].textContent) + " " + normTxt(sens[i + 1].textContent)).includes(head)) return sens[i];
+      }
+      const words = new Set(q.split(" ").filter(w => w.length > 1));
+      let best = null, score = 0;
+      for (const el of sens) {
+        const ws = normTxt(el.textContent).split(" ");
+        const sc = ws.filter(w => words.has(w)).length / Math.max(4, Math.sqrt(ws.length * words.size));
+        if (sc > score) { score = sc; best = el; }
+      }
+      return score > 0.25 ? best : null;
+    }
+    function quoteBlock(quotes, onJump) {
+      const wrap = document.createElement("div");
+      wrap.className = "quotes";
+      quotes.forEach(q => {
+        const b = document.createElement("div");
+        b.className = "quote";
+        const t = document.createElement("div");
+        t.className = "quote-text";
+        t.textContent = `“${q}”`;
+        const go = document.createElement("button");
+        go.type = "button";
+        go.className = "link-btn";
+        go.textContent = "Xem trong toàn văn →";
+        go.onclick = e => { e.stopPropagation(); onJump(q); };
+        b.append(t, go);
+        wrap.appendChild(b);
+      });
+      return wrap;
+    }
+
     // Nhận biết văn bản tiếng Việt qua tỉ lệ chữ có dấu tiếng Việt
     function isVietnamese(text) {
       // Bỏ frontmatter, tiêu đề và dòng trích dẫn (do công cụ tự thêm bằng tiếng Việt)
@@ -927,15 +1020,34 @@
       note.className = "summary-note";
 
       const ta = document.createElement("div");
-      ta.className = "fulltext";
-      ta.textContent = text;
+      ta.className = "summary-body speakable fulltext";
       panes.full = ta;
+      const fullChunks = [];
+      if (text) {
+        const meta = frontMeta(text);
+        const chips = [
+          ["Nguồn", meta.platform], ["Kênh", meta.uploader], ["Thời lượng", meta.duration],
+          ["Ngôn ngữ", { vi: "Tiếng Việt", en: "English", auto: "" }[meta.language] ?? (meta.language || "").toUpperCase()],
+          ["Loại", !meta.platform ? ({ audio: "Âm thanh", video: "Video", document: "Tài liệu", image: "Ảnh" }[meta.category] || "") : ""],
+        ].filter(x => x[1] && x[1] !== "N/A");
+        if (chips.length) {
+          const bar = document.createElement("div");
+          bar.className = "meta-row";
+          chips.forEach(([k, v]) => { const c = document.createElement("span"); c.className = "meta-chip"; c.innerHTML = `<b>${escapeHtml(k)}</b> ${escapeHtml(v)}`; bar.appendChild(c); });
+          ta.appendChild(bar);
+        }
+        const r = renderSpeakable(text);
+        const body = document.createElement("div");
+        body.innerHTML = r.html;
+        ta.appendChild(body);
+        fullChunks.push(...r.chunks);
+      }
 
       // Thanh nghe: nút Nghe, lùi/tới từng câu, thanh kéo vị trí, tốc độ
       const player = document.createElement("div");
       player.className = "player";
       player.hidden = true;
-      const tts = { chunks: [], idx: 0, src: "", byKey: {} };
+      const tts = { chunks: [], idx: 0, src: "", byKey: { full: fullChunks } };
       const ttsBtn = document.createElement("button");
       ttsBtn.className = "btn-play";
       const mkIcon = (svg, title) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn-icon"; b.title = title; b.setAttribute("aria-label", title); b.innerHTML = svg; return b; };
@@ -1016,7 +1128,7 @@
       player.append(row1, row2);
 
       const updateTts = () => {
-        const ok = (state.tab === "sum" || state.tab === "tr") && !!state.content[state.tab];
+        const ok = !!state.content[state.tab] && (tts.byKey[state.tab] || []).length > 0;
         player.hidden = !ok;
         if (!ok) { if (playing()) stopSpeech(); return; }
         const src = state.content[state.tab];
@@ -1027,7 +1139,7 @@
           seek.max = String(Math.max(0, tts.chunks.length - 1));
           showPos(0);
         }
-        if (!playing()) { ttsBtn.dataset.label = state.tab === "sum" ? "Nghe tóm tắt" : "Nghe bản dịch"; setPlayLabel(ttsBtn, false); }
+        if (!playing()) { ttsBtn.dataset.label = { sum: "Nghe tóm tắt", tr: "Nghe bản dịch", full: "Nghe toàn văn" }[state.tab] || "Nghe"; setPlayLabel(ttsBtn, false); }
       };
       const setTab = t => {
         if (TTS.btn === ttsBtn && t !== state.tab) stopSpeech();
@@ -1047,7 +1159,7 @@
       addTab("full", "Toàn văn");
 
       // Tạo một thao tác AI (tóm tắt / dịch) có nút, tab, bộ nhớ đệm và chế độ tự chạy
-      const makeAiAction = ({ key, tabLabel, btnLabel, btnAgain, busyLabel, busyText, endpoint, field, render, autoId, onDone }) => {
+      const makeAiAction = ({ key, tabLabel, btnLabel, btnAgain, busyLabel, busyText, endpoint, field, render, autoId, onDone, afterRender }) => {
         const btn = document.createElement("button");
         btn.className = "btn-ghost btn-sm";
         btn.textContent = btnLabel;
@@ -1061,6 +1173,7 @@
           const r = renderSpeakable(data[field]);
           pane.innerHTML = r.html;
           tts.byKey[key] = r.chunks;
+          if (afterRender) afterRender(pane);
           if (onDone) onDone(data);
           tabs.hidden = false;
           btn.textContent = btnAgain;
@@ -1105,12 +1218,194 @@
         return null;
       };
 
+      // Nhảy tới đoạn gốc trong tab Toàn văn và tô sáng
+      const jumpToQuote = q => {
+        stopSpeech();
+        setTab("full");
+        const el = findQuote(panes.full, q);
+        if (!el) return alert("Không tìm thấy đúng đoạn này trong toàn văn (AI có thể đã diễn đạt lại).");
+        if (el.dataset.i) showPos(+el.dataset.i);
+        const topEdge = sticky.getBoundingClientRect().bottom + 8;
+        const scroller = window.innerWidth > 900 ? $("mainPane") : document.scrollingElement;
+        const er = el.getBoundingClientRect();
+        scroller.scrollBy({ top: er.top - topEdge - 40, behavior: "smooth" });
+        el.classList.add("flash");
+        setTimeout(() => el.classList.remove("flash"), 2500);
+      };
+      // Đọc to một khung riêng (giải thích / trả lời), tô sáng câu bên trong khung
+      const miniSpeak = (box, chunks, btn, start) => {
+        const mark = i => {
+          box.querySelectorAll(".xsen.reading").forEach(x => x.classList.remove("reading"));
+          const el = box.querySelector(`.xsen[data-i="${i}"]`);
+          if (el) el.classList.add("reading");
+        };
+        if (TTS.btn === btn && start == null) return stopSpeech();
+        speakChunks(chunks, btn, start || 0, mark, () => mark(-1));
+      };
+      // Nút "Chi tiết" cho từng ý (gạch đầu dòng cấp 1) của bản tóm tắt
+      const addExplainButtons = pane => {
+        pane.querySelectorAll(":scope > ul > li").forEach(li => {
+          if (li.querySelector(":scope > .xbtn")) return;
+          const point = [...li.childNodes].filter(n => !(n.nodeType === 1 && n.matches("ul, .xbtn, .xbox"))).map(n => n.textContent).join("").trim();
+          if (point.length < 8) return;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "xbtn";
+          btn.textContent = "Chi tiết ▾";
+          btn.title = "Giải thích kỹ hơn ý này";
+          const box = document.createElement("div");
+          box.className = "xbox";
+          box.hidden = true;
+          const sub = li.querySelector(":scope > ul");
+          li.insertBefore(btn, sub);
+          li.insertBefore(box, sub);
+          let loaded = false;
+          const load = async (force = false) => {
+            box.innerHTML = '<span class="hint">Đang giải thích dựa trên nội dung video...</span>';
+            try {
+              const res = await fetch("/api/explain", {
+                method: "POST",
+                headers: authHeaders({ "Content-Type": "application/json" }),
+                body: JSON.stringify({ text, point, job_id: jobId, file: f, force }),
+              });
+              if (handleAuthFail(res)) return;
+              const d = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(d.detail || `Lỗi máy chủ (${res.status})`);
+              const r = renderSpeakable(d.explanation || "", "xsen");
+              box.innerHTML = "";
+              const head = document.createElement("div");
+              head.className = "xbox-head";
+              const t = document.createElement("strong");
+              t.textContent = "Giải thích chi tiết";
+              const play = document.createElement("button");
+              play.type = "button";
+              play.className = "btn-play sm";
+              play.dataset.label = "Nghe";
+              setPlayLabel(play, false);
+              play.onclick = e => { e.stopPropagation(); miniSpeak(box, r.chunks, play); };
+              const again = document.createElement("button");
+              again.type = "button";
+              again.className = "link-btn";
+              again.textContent = "Giải thích lại";
+              again.onclick = e => { e.stopPropagation(); stopSpeech(); load(true); };
+              head.append(t, play, again);
+              const body = document.createElement("div");
+              body.innerHTML = r.html;
+              body.addEventListener("click", e => {
+                const x = e.target.closest(".xsen");
+                if (!x || String(window.getSelection() || "").trim()) return;
+                e.stopPropagation();
+                miniSpeak(box, r.chunks, play, +x.dataset.i);
+              });
+              box.append(head, body);
+              if (d.quotes && d.quotes.length) box.appendChild(quoteBlock(d.quotes, jumpToQuote));
+              loaded = true;
+            } catch (err) {
+              box.innerHTML = "";
+              const p = document.createElement("span");
+              p.className = "hint";
+              p.textContent = "Chưa giải thích được: " + err.message;
+              box.appendChild(p);
+            }
+          };
+          btn.onclick = e => {
+            e.stopPropagation();
+            box.hidden = !box.hidden;
+            btn.classList.toggle("open", !box.hidden);
+            btn.textContent = box.hidden ? "Chi tiết ▾" : "Thu gọn ▴";
+            if (!box.hidden && !loaded) load();
+          };
+        });
+      };
+      // Hỏi đáp tự do về nội dung video
+      const buildQA = () => {
+        const qa = document.createElement("div");
+        qa.className = "qa";
+        qa.innerHTML = '<div class="qa-title">💬 Hỏi về video này</div><div class="hint">AI trả lời dựa đúng nội dung video và chỉ ra đoạn gốc làm căn cứ.</div>';
+        const list = document.createElement("div");
+        const form = document.createElement("form");
+        form.className = "qa-form";
+        const input = document.createElement("input");
+        input.type = "text";
+        input.placeholder = "Ví dụ: Chi phí cơ hội trong video là gì?";
+        const send = document.createElement("button");
+        send.type = "submit";
+        send.className = "btn-primary";
+        send.textContent = "Hỏi";
+        form.append(input, send);
+        const sugg = document.createElement("div");
+        sugg.className = "qa-suggest";
+        ["Ý quan trọng nhất là gì?", "Có ví dụ cụ thể nào?", "Tôi nên áp dụng thế nào?"].forEach(q => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.textContent = q;
+          b.onclick = () => { input.value = q; form.requestSubmit(); };
+          sugg.appendChild(b);
+        });
+        const addItem = it => {
+          const wrap = document.createElement("div");
+          wrap.className = "qa-item";
+          const qrow = document.createElement("div");
+          qrow.className = "qa-qrow";
+          const qq = document.createElement("div");
+          qq.className = "qa-q";
+          qq.textContent = it.question;
+          qrow.appendChild(qq);
+          const a = document.createElement("div");
+          a.className = "qa-a";
+          if (it.pending) a.innerHTML = '<span class="hint">Đang tìm câu trả lời trong video...</span>';
+          else {
+            a.innerHTML = miniMarkdown(it.answer || "");
+            if (it.quotes && it.quotes.length) a.appendChild(quoteBlock(it.quotes, jumpToQuote));
+          }
+          wrap.append(qrow, a);
+          list.appendChild(wrap);
+          return a;
+        };
+        form.onsubmit = async e => {
+          e.preventDefault();
+          const question = input.value.trim();
+          if (!question) return;
+          input.value = "";
+          send.disabled = true;
+          sugg.hidden = true;
+          const a = addItem({ question, pending: true });
+          try {
+            const res = await fetch("/api/ask", {
+              method: "POST",
+              headers: authHeaders({ "Content-Type": "application/json" }),
+              body: JSON.stringify({ text, question, job_id: jobId, file: f }),
+            });
+            if (handleAuthFail(res)) return;
+            const d = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(d.detail || `Lỗi máy chủ (${res.status})`);
+            a.innerHTML = miniMarkdown(d.answer || "");
+            if (d.quotes && d.quotes.length) a.appendChild(quoteBlock(d.quotes, jumpToQuote));
+          } catch (err) {
+            a.innerHTML = "";
+            const p = document.createElement("span");
+            p.className = "hint";
+            p.textContent = "Chưa trả lời được: " + err.message;
+            a.appendChild(p);
+          } finally {
+            send.disabled = false;
+          }
+        };
+        qa.append(list, form, sugg);
+        fetch(`/api/qa?job_id=${encodeURIComponent(jobId)}&file=${encodeURIComponent(f)}`, { headers: authHeaders() })
+          .then(r => r.ok ? r.json() : { items: [] })
+          .then(d => { (d.items || []).forEach(addItem); if ((d.items || []).length) sugg.hidden = true; })
+          .catch(() => {});
+        return qa;
+      };
+
       if (text && SUMMARY_ON) {
         const runSum = makeAiAction({
           key: "sum", tabLabel: "Tóm tắt AI", btnLabel: "Tóm tắt", btnAgain: "Tóm tắt lại",
           busyLabel: "Đang tóm tắt...", busyText: "Đang tóm tắt ý chính...",
           endpoint: "/api/summarize", field: "summary", autoId: "autoSummary",
           onDone: d => { note.textContent = d.truncated ? "Văn bản quá dài nên chỉ phần đầu được dùng để tóm tắt." : ""; },
+          afterRender: pane => addExplainButtons(pane),
         });
         if (!isVietnamese(text)) {
           const runTr = makeAiAction({
@@ -1145,8 +1440,9 @@
       card.appendChild(sticky);
       if (text) {
         sticky.append(tabs);
-        if (SUMMARY_ON) sticky.append(player);
+        sticky.append(player);
         card.append(...Object.values(panes), note);
+        if (SUMMARY_ON) card.append(buildQA());
         setTab(state.content.sum ? "sum" : state.content.tr ? "tr" : "full");
       }
       $("previewBox").appendChild(card);
