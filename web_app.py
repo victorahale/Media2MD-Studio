@@ -646,6 +646,92 @@ _DAILY_MSG = ("Hết lượt giọng AI trong ngày của gói Gemini (429 · gi
               "Máy chủ sẽ tự tạo tiếp khi có lượt lại, không cần bấm gì — xong là nghe được giọng AI.")
 
 
+def _silences(pcm: bytes) -> list[tuple[float, float]]:
+    """Tìm các khoảng lặng (chỗ ngắt câu) trong âm thanh PCM 16-bit 24 kHz."""
+    import re as _re
+    r = subprocess.run([cc._resolve_ffmpeg_bin(), "-hide_banner", "-nostats", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", "pipe:0",
+                        "-af", "silencedetect=n=-40dB:d=0.15", "-f", "null", "-"], input=pcm, capture_output=True, timeout=300)
+    err = r.stderr.decode("utf-8", errors="ignore")
+    starts = [float(x) for x in _re.findall(r"silence_start: (-?[\d.]+)", err)]
+    ends = [float(x) for x in _re.findall(r"silence_end: ([\d.]+)", err)]
+    return [(max(0.0, a), b) for a, b in zip(starts, ends)]
+
+
+def _align_marks(pcm: bytes, est: list[float], lens: list[int] | None = None) -> list[float]:
+    """Dời mốc bắt đầu từng câu về đúng chỗ ngắt nghỉ thật trong giọng đọc (để bấm câu nào đọc đúng câu đó).
+    Chọn cho mỗi ranh giới câu một khoảng lặng sao cho độ dài từng câu khớp nhất với số chữ của câu đó."""
+    import math
+    n = len(est)
+    if n < 2:
+        return est
+    try:
+        sil = _silences(pcm)
+    except Exception:
+        return est
+    total = len(pcm) / 2 / 24000
+    if not lens:  # suy ra độ dài câu từ mốc ước lượng (tỉ lệ theo số chữ)
+        lens = [max(1.0, (est[k + 1] if k + 1 < n else total) - est[k]) for k in range(n)]
+    first, end = 0.0, total
+    if sil and sil[0][0] <= 0.05:  # khoảng lặng đầu bài
+        first, sil = max(0.0, sil[0][1] - 0.05), sil[1:]
+    if sil and sil[-1][1] >= total - 0.05:  # khoảng lặng cuối bài
+        end, sil = sil[-1][0], sil[:-1]
+    cands = [(max(0.0, bnd - 0.08), bnd - a, a) for a, bnd in sil]  # (mốc câu sau, độ dài lặng, lúc bắt đầu lặng)
+    m = len(cands)
+    if m < n - 1:
+        return est
+    units = [float(x) + 12.0 for x in lens]
+    speed = (end - first) / sum(units)
+
+    def seg_cost(k: int, t0: float, t1: float) -> float:
+        exp = units[k] * speed
+        act = t1 - t0
+        if act <= 0.15 or act > 4 * exp + 3 or act < 0.25 * exp - 1:
+            return math.inf
+        return 2.0 * abs(math.log(act / exp))
+
+    INF = math.inf
+    # dp[j]: chi phí tốt nhất khi ranh giới câu k đặt ở khoảng lặng j
+    prev = [INF] * m
+    back: list[list[int]] = []
+    for j in range(m):
+        c = seg_cost(0, first, cands[j][2])
+        if c < INF:
+            prev[j] = c - 4.0 * min(cands[j][1], 0.8)
+    for k in range(2, n):
+        cur = [INF] * m
+        ch = [-1] * m
+        for j in range(k - 1, m):
+            bonus = 4.0 * min(cands[j][1], 0.8)
+            for jp in range(j - 1, -1, -1):
+                if prev[jp] == INF:
+                    continue
+                act = cands[j][2] - cands[jp][0]
+                if act > 4 * units[k - 1] * speed + 3:
+                    break
+                c = prev[jp] + seg_cost(k - 1, cands[jp][0], cands[j][2])
+                if c - bonus < cur[j]:
+                    cur[j], ch[j] = c - bonus, jp
+        back.append(ch)
+        prev = cur
+    best, bj = INF, -1
+    for j in range(m):
+        if prev[j] < INF:
+            c = prev[j] + seg_cost(n - 1, cands[j][0], end)
+            if c < best:
+                best, bj = c, j
+    if bj < 0:
+        return est
+    picks = [bj]
+    for ch in reversed(back):
+        picks.append(ch[picks[-1]])
+    picks.reverse()
+    out = [first] + [cands[j][0] for j in picks]
+    for k in range(1, n):
+        out[k] = max(out[k], out[k - 1] + 0.05)
+    return [round(min(x, total), 2) for x in out]
+
+
 def _summary_key(chunks: list[str]) -> str:
     import hashlib
     return hashlib.sha1(f"{TTS_MODEL}|{TTS_VOICE}|{TTS_STYLE}|".encode("utf-8") + "\n".join(chunks).encode("utf-8")).hexdigest()[:20]
@@ -719,7 +805,8 @@ def _build_summary_tts(tts_dir: Path, chunks: list[str]) -> tuple[Path, Path]:
         wav_tmp.unlink(missing_ok=True)
         for f in tts_dir.glob(f"sum_{key}_*.pcm"):
             f.unlink(missing_ok=True)
-        meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000}), encoding="utf-8")
+        marks = _align_marks(bytes(pcm_all), marks, [len(c) for c in chunks])
+        meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000, "v": 2}), encoding="utf-8")
         (tts_dir / f"sum_{key}.pending.json").unlink(missing_ok=True)
     return audio_path, meta_path
 
@@ -809,6 +896,15 @@ def tts_summary(
             raise HTTPException(status_code=429, detail=_DAILY_MSG)
         raise HTTPException(status_code=429, detail=f"Giọng AI đang quá giới hạn mỗi phút (429), máy chủ sẽ tự thử lại sau ít phút. {qe.raw[:200]}")
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta.get("v") != 2:  # giọng AI tạo từ bản cũ: căn lại mốc câu cho khớp (1 lần, không tốn API)
+        try:
+            r = subprocess.run([cc._resolve_ffmpeg_bin(), "-loglevel", "error", "-i", str(audio_path), "-f", "s16le", "-ac", "1", "-ar", "24000", "pipe:1"],
+                               capture_output=True, check=True, timeout=300)
+            meta["marks"] = _align_marks(r.stdout, meta["marks"])
+            meta["v"] = 2
+            meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        except Exception:
+            pass
     rel = f"tts/{audio_path.name}"
     exp = int(time.time()) + 12 * 3600
     from urllib.parse import quote

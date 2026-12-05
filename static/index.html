@@ -301,7 +301,7 @@
     .quote-text { font-style: italic; color: #475467; font-size: 13.5px; }
     .link-btn { background: none; border: none; padding: 2px 0 0; color: var(--primary); font-size: 12.5px; font-weight: 600; }
     .link-btn:hover { text-decoration: underline; }
-    .sen.flash { background: #ffe58f !important; box-shadow: 0 0 0 3px #ffe58f; transition: background 1.5s; }
+    .sen.flash, .orig-view .seg.flash { background: #ffe58f !important; box-shadow: 0 0 0 3px #ffe58f; transition: background 1.5s; }
     .qa { border-top: 1px solid var(--border); padding: 16px 20px 18px; background: #fcfcfd; border-radius: 0 0 var(--radius) var(--radius); }
     .qa-title { font-weight: 650; font-size: 14px; margin-bottom: 4px; }
     .qa-item { margin: 12px 0; }
@@ -1034,27 +1034,36 @@
     /* ---------- Giải thích chi tiết từng ý + Hỏi đáp về video ---------- */
     const normTxt = t => t.toLowerCase().normalize("NFC").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
     // Tìm câu trong toàn văn khớp nhất với một trích dẫn
-    function findQuote(pane, quote) {
-      const sens = [...pane.querySelectorAll(".sen")];
-      if (!sens.length) return null;
+    function findQuote(pane, quote, sel = ".sen") {
+      const els = [...pane.querySelectorAll(sel)];
+      if (!els.length) return null;
       const q = normTxt(quote);
-      const head = q.slice(0, 40);
-      let hit = sens.find(el => normTxt(el.textContent).includes(q)) || sens.find(el => q.includes(normTxt(el.textContent)) && normTxt(el.textContent).length > 20);
-      if (hit) return hit;
-      hit = sens.find(el => normTxt(el.textContent).includes(head));
-      if (hit) return hit;
-      // Trích dẫn có thể vắt qua 2 câu: ghép từng cặp câu liền nhau
-      for (let i = 0; i < sens.length - 1; i++) {
-        if ((normTxt(sens[i].textContent) + " " + normTxt(sens[i + 1].textContent)).includes(head)) return sens[i];
+      if (!q) return null;
+      // Ghép toàn bộ thành 1 chuỗi để tìm cả những trích dẫn vắt qua nhiều câu / nhiều đoạn
+      let all = "";
+      const starts = els.map(el => { const st = all.length; all += normTxt(el.textContent) + " "; return st; });
+      const elAt = off => { let lo = 0, hi = starts.length - 1, ans = 0; while (lo <= hi) { const m = (lo + hi) >> 1; if (starts[m] <= off) { ans = m; lo = m + 1; } else hi = m - 1; } return els[ans]; };
+      for (const probe of [q, q.slice(0, 60), q.slice(0, 35), q.slice(-35)]) {
+        if (probe.length < 12 && probe !== q) continue;
+        const i = all.indexOf(probe);
+        if (i >= 0) return elAt(i);
       }
-      const words = new Set(q.split(" ").filter(w => w.length > 1));
-      let best = null, score = 0;
-      for (const el of sens) {
-        const ws = normTxt(el.textContent).split(" ");
-        const sc = ws.filter(w => words.has(w)).length / Math.max(4, Math.sqrt(ws.length * words.size));
-        if (sc > score) { score = sc; best = el; }
+      // Gần đúng (lời nói bị nhận dạng sai vài chữ): cửa sổ trượt, đếm số từ trùng
+      const qw = q.split(" ").filter(w => w.length > 1);
+      const qs = new Set(qw);
+      const words = all.split(" ");
+      const wordStarts = [];
+      let off = 0;
+      words.forEach(w => { wordStarts.push(off); off += w.length + 1; });
+      const win = Math.max(4, qw.length);
+      let best = -1, score = 0;
+      for (let i = 0; i + 1 < words.length; i++) {
+        let hit = 0;
+        for (let j = i; j < Math.min(words.length, i + win); j++) if (qs.has(words[j])) hit++;
+        const sc = hit / qw.length;
+        if (sc > score) { score = sc; best = i; }
       }
-      return score > 0.25 ? best : null;
+      return score >= 0.55 ? elAt(wordStarts[best]) : null;
     }
     function quoteBlock(quotes, onJump) {
       const wrap = document.createElement("div");
@@ -1562,7 +1571,7 @@
           if (afterRender) afterRender(pane);
           if (onDone) onDone(data);
           tabs.hidden = false;
-          btn.textContent = btnAgain;
+          btn.hidden = true;  // đã có kết quả: không cần nút "làm lại"
           updateTts();
         };
         const setMsg = msg => {
@@ -1590,7 +1599,7 @@
           } catch (err) {
             if (!auto) alert(err.message);
             if (state.content[key]) show({ ...{ [field]: state.content[key] } });
-            else { setMsg(`Chưa xử lý được: ${err.message} — bấm “${btnLabel}” để thử lại.`); btn.textContent = btnLabel; }
+            else { setMsg(`Chưa xử lý được: ${err.message} — bấm “${btnLabel}” để thử lại.`); btn.textContent = btnLabel; btn.hidden = false; }
           } finally {
             btn.disabled = false;
             tabBtns[key].classList.remove("busy");
@@ -1607,16 +1616,38 @@
       // Nhảy tới đoạn gốc trong tab Toàn văn và tô sáng
       const jumpToQuote = q => {
         stopSpeech();
+        pauseAllAudio();
         setTab("full");
-        const el = findQuote(panes.full, q);
-        if (!el) return alert("Không tìm thấy đúng đoạn này trong toàn văn (AI có thể đã diễn đạt lại).");
-        if (el.dataset.i) showPos(+el.dataset.i);
-        const topEdge = sticky.getBoundingClientRect().bottom + 8;
-        const scroller = window.innerWidth > 900 ? $("mainPane") : document.scrollingElement;
-        const er = el.getBoundingClientRect();
-        scroller.scrollBy({ top: er.top - topEdge - 40, behavior: "smooth" });
-        el.classList.add("flash");
-        setTimeout(() => el.classList.remove("flash"), 2500);
+        const ov = panes.full.querySelector(".orig-view");
+        const orig = isOrig() && ov;
+        const el = orig ? findQuote(ov, q, ".seg") : findQuote(panes.full.querySelector(".tts-view") || panes.full, q);
+        if (!el) return toast("Không tìm thấy đúng đoạn này trong toàn văn (AI có thể đã diễn đạt lại).", 4000);
+        if (orig) {  // đặt sẵn vị trí nghe giọng gốc tại đoạn này
+          const k = +el.dataset.k;
+          media.k = -1;
+          origMark(k, false);
+          media.audio.currentTime = media.segs[k].s;
+          origUi();
+        } else if (el.dataset.i) showPos(+el.dataset.i);
+        requestAnimationFrame(() => {
+          const topEdge = sticky.getBoundingClientRect().bottom + 8;
+          const scroller = window.innerWidth > 900 ? $("mainPane") : document.scrollingElement;
+          const er = el.getBoundingClientRect();
+          scroller.scrollBy({ top: er.top - topEdge - Math.max(40, (window.innerHeight - topEdge) / 4), behavior: "smooth" });
+        });
+        // tô sáng cả các câu tiếp theo thuộc cùng đoạn trích
+        const nq = normTxt(q), lit = [el];
+        let nx = el.nextElementSibling || (el.parentElement.nextElementSibling && el.parentElement.nextElementSibling.querySelector(orig ? ".seg" : ".sen"));
+        for (let c = 0; nx && c < 8; c++) {
+          if (!nx.matches(orig ? ".seg" : ".sen")) { nx = nx.nextElementSibling; continue; }
+          const t = normTxt(nx.textContent);
+          if (!t || !nq.includes(t)) break;
+          lit.push(nx);
+          nx = nx.nextElementSibling;
+        }
+        lit.forEach(x => x.classList.add("flash"));
+        setTimeout(() => lit.forEach(x => x.classList.remove("flash")), 3000);
+        toast(orig ? "Đã tới đoạn gốc — bấm ▶ để nghe đúng câu này trong video" : "Đã tới đoạn gốc — bấm ▶ để nghe từ đây", 3500);
       };
       // Đọc to một khung riêng (giải thích / trả lời), tô sáng câu bên trong khung
       const miniSpeak = (box, chunks, btn, start) => {
