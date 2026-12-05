@@ -55,7 +55,13 @@ TTS_MODEL = os.environ.get("TTS_MODEL", "gemini-3.8-flash-tts").strip()
 TTS_VOICE = os.environ.get("TTS_VOICE", "Kore").strip() or "Kore"
 TTS_STYLE = os.environ.get("TTS_STYLE", "Đọc bằng tiếng Việt, giọng tự nhiên, ấm áp, rõ ràng như người dẫn chương trình podcast.").strip()
 TTS_API_BASE = os.environ.get("TTS_API_BASE", "https://generativelanguage.googleapis.com/v1beta").strip().rstrip("/")
-TTS_ENABLED = bool(TTS_MODEL and SUMMARY_API_KEY and ("generativelanguage.googleapis.com" in SUMMARY_API_BASE or os.environ.get("TTS_API_BASE")))
+GEMINI_TTS_OK = bool(TTS_MODEL and SUMMARY_API_KEY and ("generativelanguage.googleapis.com" in SUMMARY_API_BASE or os.environ.get("TTS_API_BASE")))
+# Giọng dự phòng: Azure Speech (gói Free F0 miễn phí 0,5 triệu ký tự/tháng) — dùng khi Gemini hết lượt / lỗi
+AZURE_SPEECH_KEY = os.environ.get("AZURE_SPEECH_KEY", "").strip()
+AZURE_SPEECH_REGION = os.environ.get("AZURE_SPEECH_REGION", "").strip()
+AZURE_SPEECH_VOICE = os.environ.get("AZURE_SPEECH_VOICE", "vi-VN-HoaiMyNeural").strip() or "vi-VN-HoaiMyNeural"
+AZURE_OK = bool(AZURE_SPEECH_KEY and AZURE_SPEECH_REGION)
+TTS_ENABLED = GEMINI_TTS_OK or AZURE_OK
 SUMMARY_PROMPT = (
     "Bạn là trợ lý tóm tắt nội dung. Hãy đọc văn bản người dùng gửi (có thể là bản ghi lời nói từ video/audio, "
     "nên có thể có lỗi nhận dạng giọng nói) và tóm tắt bằng tiếng Việt, định dạng Markdown, theo cấu trúc:\n"
@@ -680,6 +686,59 @@ def _gemini_tts_wav(text: str) -> bytes:
     raise HTTPException(status_code=502, detail=f"Gemini TTS báo lỗi: {last_err}")
 
 
+def _azure_tts_wav(text: str) -> bytes:
+    """Đọc bằng Azure Speech (giọng Neural tiếng Việt), trả về WAV 24 kHz mono."""
+    from xml.sax.saxutils import escape
+    ssml = (f"<speak version='1.0' xml:lang='vi-VN'><voice name='{AZURE_SPEECH_VOICE}'>"
+            f"{escape(text)}</voice></speak>").encode("utf-8")
+    url = os.environ.get("AZURE_SPEECH_ENDPOINT", "").strip() or f"https://{AZURE_SPEECH_REGION}.tts.speech.microsoft.com/cognitiveservices/v1"
+    headers = {"Ocp-Apim-Subscription-Key": AZURE_SPEECH_KEY, "Content-Type": "application/ssml+xml",
+               "X-Microsoft-OutputFormat": "riff-24khz-16bit-mono-pcm", "User-Agent": "TomTatVideo"}
+    for attempt in range(5):
+        try:
+            req = urllib.request.Request(url, data=ssml, headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="ignore")[:300]
+            if exc.code == 429 and attempt < 4:  # gói F0 giới hạn số lượt mỗi phút: chờ rồi thử lại
+                try:
+                    wait = float(exc.headers.get("Retry-After") or 10)
+                except ValueError:
+                    wait = 10.0
+                time.sleep(min(60.0, wait + 1))
+                continue
+            if exc.code in (401, 403):
+                raise HTTPException(status_code=502, detail="Azure Speech từ chối key (kiểm tra AZURE_SPEECH_KEY / AZURE_SPEECH_REGION).")
+            raise HTTPException(status_code=502, detail=f"Azure Speech báo lỗi {exc.code}: {body}")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            if attempt < 2:
+                time.sleep(3)
+                continue
+            raise HTTPException(status_code=502, detail=f"Không gọi được Azure Speech: {exc}")
+    raise HTTPException(status_code=502, detail="Azure Speech đang bận, thử lại sau.")
+
+
+def _tts_wav_any(text: str) -> bytes:
+    """Đọc 1 đoạn: ưu tiên Gemini, hết lượt / lỗi thì chuyển sang Azure (nếu có cấu hình)."""
+    if GEMINI_TTS_OK and time.time() >= _TTS_DAILY_BLOCK["until"]:
+        try:
+            return _gemini_tts_wav(text)
+        except TtsQuotaError as qe:
+            if qe.daily:
+                _TTS_DAILY_BLOCK["until"] = time.time() + TTS_RETRY_SECONDS
+            if not AZURE_OK:
+                raise
+        except HTTPException:
+            if not AZURE_OK:
+                raise
+    if AZURE_OK:
+        return _azure_tts_wav(text)
+    raise TtsQuotaError(True, 0, "đang tạm ngưng vì đã hết lượt trong ngày")
+
+
 @app.post("/api/tts")
 def tts(
     req: TtsRequest,
@@ -704,7 +763,7 @@ def tts(
     if not target.exists():
         wav = tts_dir / (name + ".wav")
         try:
-            wav.write_bytes(_gemini_tts_wav(text))
+            wav.write_bytes(_tts_wav_any(text))
         except TtsQuotaError as qe:
             raise HTTPException(status_code=429, detail=("Hết lượt giọng AI trong ngày" if qe.daily else "Giọng AI đang quá giới hạn mỗi phút") + f" (429). {qe.raw[:200]}")
         try:
@@ -858,38 +917,56 @@ def _build_summary_tts(tts_dir: Path, chunks: list[str]) -> tuple[Path, Path]:
         pend_path = tts_dir / f"sum_{key}.pending.json"
         had_pending = pend_path.exists()
         gap = b"\x00\x00" * int(24000 * 0.3)  # nghỉ 0,3 giây giữa các đoạn
-        pcm_all = bytearray()
-        marks = [0.0] * len(chunks)
-        for bi, idxs in enumerate(batches):
-            text = " ".join(chunks[i] for i in idxs)
-            part = tts_dir / f"sum_{key}_{bi}.pcm"
-            if not part.exists():
-                if had_pending and not pend_path.exists():  # bài đã bị thay bằng bản tóm tắt mới: dừng, khỏi tốn lượt
-                    for f in tts_dir.glob(f"sum_{key}_*.pcm"):
-                        f.unlink(missing_ok=True)
-                    raise HTTPException(status_code=409, detail="Bản tóm tắt này đã được thay bằng bản mới.")
-                if time.time() < _TTS_DAILY_BLOCK["until"]:
-                    raise TtsQuotaError(True, 0, "đang tạm ngưng vì đã hết lượt trong ngày")
-                for attempt in range(4):
-                    try:
-                        part.write_bytes(_to_pcm24k(_gemini_tts_wav(text)))
-                        break
-                    except TtsQuotaError as qe:
-                        if qe.daily:
-                            _TTS_DAILY_BLOCK["until"] = time.time() + TTS_RETRY_SECONDS
-                            raise
-                        if attempt == 3:
-                            raise
-                        time.sleep(min(65.0, qe.wait + 2))  # chờ đúng thời gian Gemini yêu cầu rồi làm tiếp
-            pcm = part.read_bytes()
-            start = len(pcm_all) / 2 / 24000
-            dur = len(pcm) / 2 / 24000
-            total_chars = sum(len(chunks[i]) + 1 for i in idxs)
-            acc = 0
-            for i in idxs:
-                marks[i] = round(start + dur * acc / total_chars, 2)
-                acc += len(chunks[i]) + 1
-            pcm_all += pcm + gap
+
+        def assemble(azure: bool) -> tuple[bytearray, list[float]]:
+            pcm_all = bytearray()
+            marks = [0.0] * len(chunks)
+            for bi, idxs in enumerate(batches):
+                text = " ".join(chunks[i] for i in idxs)
+                part = tts_dir / f"sum_{key}_{'az_' if azure else ''}{bi}.pcm"
+                if not part.exists():
+                    if had_pending and not pend_path.exists():  # bài đã bị thay bằng bản tóm tắt mới: dừng, khỏi tốn lượt
+                        for f in tts_dir.glob(f"sum_{key}_*.pcm"):
+                            f.unlink(missing_ok=True)
+                        raise HTTPException(status_code=409, detail="Bản tóm tắt này đã được thay bằng bản mới.")
+                    if azure:
+                        part.write_bytes(_to_pcm24k(_azure_tts_wav(text)))
+                    else:
+                        if time.time() < _TTS_DAILY_BLOCK["until"]:
+                            raise TtsQuotaError(True, 0, "đang tạm ngưng vì đã hết lượt trong ngày")
+                        for attempt in range(4):
+                            try:
+                                part.write_bytes(_to_pcm24k(_gemini_tts_wav(text)))
+                                break
+                            except TtsQuotaError as qe:
+                                if qe.daily:
+                                    _TTS_DAILY_BLOCK["until"] = time.time() + TTS_RETRY_SECONDS
+                                    raise
+                                if attempt == 3 or AZURE_OK:  # có Azure thì chuyển luôn, khỏi chờ
+                                    raise
+                                time.sleep(min(65.0, qe.wait + 2))  # chờ đúng thời gian Gemini yêu cầu rồi làm tiếp
+                pcm = part.read_bytes()
+                start = len(pcm_all) / 2 / 24000
+                dur = len(pcm) / 2 / 24000
+                total_chars = sum(len(chunks[i]) + 1 for i in idxs)
+                acc = 0
+                for i in idxs:
+                    marks[i] = round(start + dur * acc / total_chars, 2)
+                    acc += len(chunks[i]) + 1
+                pcm_all += pcm + gap
+            return pcm_all, marks
+
+        # Cả bài dùng 1 giọng: Gemini trước; hết lượt / lỗi thì làm lại trọn bài bằng Azure (nếu có)
+        use_azure = (not GEMINI_TTS_OK) or (AZURE_OK and (time.time() < _TTS_DAILY_BLOCK["until"]
+                                                          or any(tts_dir.glob(f"sum_{key}_az_*.pcm"))))
+        try:
+            pcm_all, marks = assemble(use_azure)
+        except (TtsQuotaError, HTTPException) as exc:
+            if use_azure or not AZURE_OK or getattr(exc, "status_code", 0) == 409:
+                raise
+            print("[tts] Gemini không tạo được → chuyển sang Azure: " + str(getattr(exc, 'raw', '') or getattr(exc, 'detail', ''))[:160].replace("\n", " "), flush=True)
+            use_azure = True
+            pcm_all, marks = assemble(True)
         wav_tmp = tts_dir / f"sum_{key}.wav"
         with wave.open(str(wav_tmp), "wb") as w:
             w.setnchannels(1)
@@ -902,7 +979,8 @@ def _build_summary_tts(tts_dir: Path, chunks: list[str]) -> tuple[Path, Path]:
         for f in tts_dir.glob(f"sum_{key}_*.pcm"):
             f.unlink(missing_ok=True)
         marks = _align_marks(bytes(pcm_all), marks, [len(c) for c in chunks])
-        meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000, "v": 2}), encoding="utf-8")
+        meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000, "v": 2,
+                                         "provider": "azure" if use_azure else "gemini"}), encoding="utf-8")
         (tts_dir / f"sum_{key}.pending.json").unlink(missing_ok=True)
     return audio_path, meta_path
 
@@ -912,7 +990,7 @@ def _tts_background_worker() -> None:
     time.sleep(20)
     while True:
         try:
-            if TTS_ENABLED and time.time() >= _TTS_DAILY_BLOCK["until"]:
+            if TTS_ENABLED and (AZURE_OK or time.time() >= _TTS_DAILY_BLOCK["until"]):
                 for pend in sorted(JOBS_ROOT.glob("*/ai/tts/sum_*.pending.json"), key=lambda p: p.stat().st_mtime):
                     try:
                         info = json.loads(pend.read_text(encoding="utf-8"))
