@@ -4,6 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Tóm tắt video</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Cpath d='M25 19.5v25a2 2 0 0 0 3 1.7l20-12.5a2 2 0 0 0 0-3.4l-20-12.5a2 2 0 0 0-3 1.7Z' fill='white'/%3E%3C/svg%3E" />
+  <meta name="theme-color" content="#2563eb" />
+  <link rel="apple-touch-icon" href="/static/icon-180.png" />
+  <meta name="apple-mobile-web-app-title" content="Tóm tắt video" />
   <style>
     :root {
       --bg: #f5f6f8; --card: #ffffff; --border: #e4e7ec; --border-strong: #d0d5dd;
@@ -156,6 +160,8 @@
     .tabs { display: flex; gap: 4px; padding: 8px 12px 0; border-bottom: 1px solid var(--border); background: #fafbfc; }
     .tabs button { background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 6px 10px 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
     .tabs button.active { color: var(--primary); border-bottom-color: var(--primary); }
+    .tabs button.busy::after { content: ""; display: inline-block; width: 10px; height: 10px; margin-left: 6px; vertical-align: -1px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
     .tabs button:hover:not(.active) { color: var(--text); }
     .summary-body { padding: 16px 18px; font-size: 14px; line-height: 1.7; max-height: 640px; overflow-y: auto; }
     .summary-body h3 { font-size: 14px; margin: 14px 0 4px; }
@@ -752,7 +758,7 @@
       const addTab = (key, label) => {
         const b = document.createElement("button");
         b.textContent = label;
-        b.onclick = () => setTab(key);
+        b.onclick = () => { state.userPicked = true; setTab(key); };
         tabBtns[key] = b;
         tabs.appendChild(b);
       };
@@ -780,9 +786,11 @@
           if (render) { pane.innerHTML = ""; const p = document.createElement("p"); p.className = "hint"; p.textContent = msg; pane.appendChild(p); }
           else pane.value = msg;
         };
-        const run = async (auto = false, focus = true) => {
+        // auto: chạy nền, không chuyển tab; xong thì chuyển nếu shouldFocus() cho phép
+        const run = async (auto = false, focus = true, shouldFocus = null) => {
           btn.disabled = true;
           btn.textContent = busyLabel;
+          tabBtns[key].classList.add("busy");
           if (!state.content[key]) { tabs.hidden = false; setMsg(busyText); }
           if (focus) setTab(key);
           try {
@@ -796,12 +804,14 @@
             if (!res.ok) throw new Error(data.detail || `Lỗi máy chủ (${res.status})`);
             sumCacheSet(cacheKey, data);
             show(data);
+            if (auto && shouldFocus && shouldFocus()) setTab(key);
           } catch (err) {
             if (!auto) alert(err.message);
             if (state.content[key]) show({ ...{ [field]: state.content[key] } });
             else { setMsg(`Chưa xử lý được: ${err.message} — bấm “${btnLabel}” để thử lại.`); btn.textContent = btnLabel; }
           } finally {
             btn.disabled = false;
+            tabBtns[key].classList.remove("busy");
           }
         };
         btn.onclick = () => run(false, true);
@@ -825,9 +835,9 @@
             busyLabel: "Đang dịch...", busyText: "Đang dịch sang tiếng Việt... (văn bản dài có thể mất 1–2 phút)",
             endpoint: "/api/translate", field: "translation", render: null, autoId: "autoTranslate",
           });
-          if (runTr) tasks.push(() => runTr(true, !runSum && !state.content.sum));
+          if (runTr) tasks.push(() => runTr(true, false, () => !state.userPicked && !state.content.sum && !runSum));
         }
-        if (runSum) tasks.unshift(() => runSum(true, true));
+        if (runSum) tasks.unshift(() => runSum(true, false, () => !state.userPicked));
       }
 
       if (text && SUMMARY_ON) head.insertBefore(ttsBtn, head.children[1] || null);
@@ -919,7 +929,10 @@
     async function showFiles(jobId, files) {
       if (files && files.length > 1) $("zipBtn").hidden = false;
       const pending = [];
-      for (const f of files || []) pending.push(...await renderResult(jobId, f));
+      for (const f of files || []) {
+        const t = await renderResult(jobId, f);
+        if (t.length) pending.push(() => Promise.all(t.map(fn => fn())));
+      }
       // Hiện hết kết quả trước, rồi lần lượt tóm tắt từng tệp
       for (const run of pending) await run();
     }
