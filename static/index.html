@@ -606,11 +606,11 @@
       box.textContent = (box.textContent === "Chưa có tiến trình nào." ? "" : box.textContent + "\n") + msg;
       box.scrollTop = box.scrollHeight;
     }
-    // Cập nhật dòng tiến độ bóc băng: thay dòng cuối thay vì thêm dòng mới
+    // Cập nhật dòng tiến độ chép lời: thay dòng cuối thay vì thêm dòng mới
     function replaceLastLog(msg) {
       const box = $("logBox");
       const lines = box.textContent.split("\n");
-      if (lines.length && lines[lines.length - 1].startsWith("Đang bóc băng:")) lines[lines.length - 1] = msg;
+      if (lines.length && /^Đang (chép lời|bóc băng):/.test(lines[lines.length - 1])) lines[lines.length - 1] = msg;
       else lines.push(msg);
       box.textContent = lines.join("\n");
       box.scrollTop = box.scrollHeight;
@@ -1141,7 +1141,7 @@
       } else if (ev.type === "log") {
         const m = /^\[(\d+)\/(\d+)\]/.exec(ev.message);
         if (m) { fileIdx = +m[1]; fileTotal = +m[2]; }
-        const pm = /^Đang bóc băng: (\d+)%/.exec(ev.message);
+        const pm = /^Đang (?:chép lời|bóc băng): (\d+)%/.exec(ev.message);
         if (pm) {
           replaceLastLog(ev.message);
           const pct = ((fileIdx - 1) + (+pm[1]) / 100) / fileTotal * 100;

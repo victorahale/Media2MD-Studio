@@ -1063,7 +1063,7 @@ def _transcribe_media(
     with tempfile.TemporaryDirectory(prefix="media2md_") as tmp:
         wav_path = Path(tmp) / "audio.wav"
         if on_status:
-            on_status("Đang tách luồng âm thanh 16kHz bằng FFmpeg...")
+            on_status("Đang lấy phần âm thanh...")
         duration = _extract_audio_wav(path, wav_path)
         raw_segments: list[tuple[float, str]] = []
         fallback_text = ""
@@ -1075,7 +1075,7 @@ def _transcribe_media(
             mlx_repo = _map_mlx_whisper_model(options.whisper_model)
             used_engine = mlx_repo
             if on_status:
-                on_status(f"Đang bóc băng bằng mlx-whisper ({mlx_repo})...")
+                on_status(f"Đang chuyển giọng nói thành chữ ({mlx_repo})...")
             kwargs = {"path_or_hf_repo": mlx_repo, "condition_on_previous_text": False, "no_speech_threshold": 0.6, "verbose": False}
             if options.language and options.language != "auto":
                 kwargs["language"] = options.language
@@ -1092,11 +1092,11 @@ def _transcribe_media(
             model = _FASTER_WHISPER_CACHE.get(fw_name)
             if model is None:
                 if on_status:
-                    on_status(f"Đang tải & nạp model Whisper '{fw_name}' (chỉ mất lần đầu)...")
+                    on_status("Đang khởi động bộ nhận giọng nói (lượt đầu sau khi máy chủ khởi động sẽ lâu hơn)...")
                 model = WhisperModel(fw_name, device="auto", compute_type="int8")
                 _FASTER_WHISPER_CACHE[fw_name] = model
             if on_status:
-                on_status(f"Đang bóc băng giọng nói ({format_timestamp(duration)})...")
+                on_status(f"Đang chuyển giọng nói thành chữ (dài {format_timestamp(duration)})...")
             fw_kwargs = {"condition_on_previous_text": False, "vad_filter": True, "beam_size": max(1, int(options.beam_size))}
             if options.language and options.language != "auto":
                 fw_kwargs["language"] = options.language
@@ -1121,7 +1121,7 @@ def _transcribe_media(
                     if done > 0 and elapsed > 5 and pct < 99:
                         remain = elapsed / done * (duration - done)
                         eta = f" · còn khoảng {_fmt_eta(remain)}"
-                    on_status(f"Đang bóc băng: {pct}% ({format_timestamp(done)}/{format_timestamp(duration)}){eta}")
+                    on_status(f"Đang chép lời: {pct}% ({format_timestamp(done)}/{format_timestamp(duration)}){eta}")
 
     clean_segments = [(s, t) for s, t in raw_segments if t and not any(p.match(t) for p in HALLUCINATION_PATTERNS)]
     body = _format_segments_markdown(clean_segments, options.include_timestamps) if clean_segments else f"## Nội dung chuyển đổi\n\n{fallback_text}"
@@ -1318,7 +1318,7 @@ def convert_url(
         if not body:
             with tempfile.TemporaryDirectory(prefix="media2md_url_") as tmp:
                 if on_status:
-                    on_status(f"Đang tải luồng âm thanh từ {meta['platform']}...")
+                    on_status(f"Đang tải âm thanh từ {meta['platform']}...")
                 audio_file = _download_url_audio(clean_url, Path(tmp))
                 body, wmeta = _transcribe_media(audio_file, opts, on_status=on_status)
                 if meta["duration"] == "N/A" and wmeta.get("duration"):
