@@ -41,6 +41,7 @@
     .opts[open] .chev { transform: rotate(180deg); }
     .opts[open] .opts-summary { margin-bottom: 14px; }
     .opts[open] .opts-brief { visibility: hidden; }
+    .opts-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
     .section { padding: 16px 0; }
     .section-title { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; font-size: 14px; font-weight: 650; }
     .step { width: 22px; height: 22px; border-radius: 50%; background: var(--primary-soft); color: var(--primary); font-size: 12px; font-weight: 700; display: grid; place-items: center; flex-shrink: 0; }
@@ -267,6 +268,10 @@
               <label><input type="checkbox" id="includeTimestamps" /> Kèm mốc thời gian</label>
               <label><input type="checkbox" id="preferCaptions" /> Dùng phụ đề YouTube nếu có</label>
             </div>
+            <div class="opts-foot">
+              <span class="hint">Tự lưu trên trình duyệt này</span>
+              <button type="button" class="chip-clear" onclick="resetSettings()">Khôi phục mặc định</button>
+            </div>
           </details>
         </div>
         <div class="side-foot">
@@ -430,7 +435,37 @@
       const txt = id => $(id).options[$(id).selectedIndex].text.replace(/\s*\(.*\)$/, "");
       $("optsBrief").textContent = `${txt("outputFormat")} · ${txt("language")} · ${txt("whisperModel")}`;
     }
-    ["outputFormat", "language", "whisperModel"].forEach(id => $(id).addEventListener("change", updateOptsBrief));
+    /* ---------- Lưu tuỳ chọn trên trình duyệt ---------- */
+    const SETTINGS_KEY = "m2m_settings";
+    const SETTING_IDS = ["outputFormat", "language", "whisperModel", "scanLimit", "includeFrontmatter", "includeTimestamps", "preferCaptions"];
+    const DEFAULTS = {};
+    SETTING_IDS.forEach(id => { const el = $(id); DEFAULTS[id] = el.type === "checkbox" ? el.checked : el.value; });
+
+    function applySettings(obj) {
+      SETTING_IDS.forEach(id => {
+        if (!(id in obj)) return;
+        const el = $(id);
+        if (el.type === "checkbox") el.checked = !!obj[id];
+        else if ([...el.options].some(o => o.value === obj[id])) el.value = obj[id];
+      });
+      updateOptsBrief();
+    }
+    function saveSettings() {
+      const obj = {};
+      SETTING_IDS.forEach(id => { const el = $(id); obj[id] = el.type === "checkbox" ? el.checked : el.value; });
+      const st = store("localStorage");
+      try { st && st.setItem(SETTINGS_KEY, JSON.stringify(obj)); } catch (_) {}
+    }
+    function resetSettings() {
+      applySettings(DEFAULTS);
+      const st = store("localStorage");
+      try { st && st.removeItem(SETTINGS_KEY); } catch (_) {}
+    }
+    (() => {
+      const st = store("localStorage");
+      try { const raw = st && st.getItem(SETTINGS_KEY); if (raw) applySettings(JSON.parse(raw)); } catch (_) {}
+    })();
+    SETTING_IDS.forEach(id => $(id).addEventListener("change", () => { updateOptsBrief(); saveSettings(); }));
     updateOptsBrief();
 
     /* ---------- Chọn tệp ---------- */
