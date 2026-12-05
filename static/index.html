@@ -382,6 +382,15 @@
       box.textContent = (box.textContent === "Chưa có tiến trình nào." ? "" : box.textContent + "\n") + msg;
       box.scrollTop = box.scrollHeight;
     }
+    // Cập nhật dòng tiến độ bóc băng: thay dòng cuối thay vì thêm dòng mới
+    function replaceLastLog(msg) {
+      const box = $("logBox");
+      const lines = box.textContent.split("\n");
+      if (lines.length && lines[lines.length - 1].startsWith("Đang bóc băng:")) lines[lines.length - 1] = msg;
+      else lines.push(msg);
+      box.textContent = lines.join("\n");
+      box.scrollTop = box.scrollHeight;
+    }
     function setStatus(msg) { $("statusText").textContent = msg; }
     function handleAuthFail(res) {
       if (res.status === 401) { logout(); showLogin("Phiên đăng nhập đã hết hạn hoặc mật khẩu đã đổi. Vui lòng đăng nhập lại."); return true; }
@@ -584,6 +593,7 @@
       $("progressFill").style.width = "6%";
       setStatus(pickedFiles.length ? "Đang tải tệp lên..." : "Đang xử lý...");
 
+      let fileIdx = 1, fileTotal = 1;
       try {
         const res = await fetch("/api/convert-stream", { method: "POST", headers: authHeaders(), body: fd });
         if (handleAuthFail(res)) return;
@@ -605,8 +615,17 @@
             const ev = JSON.parse(line);
             if (ev.type === "ping") continue;
             if (ev.type === "log") {
-              appendLog(ev.message);
-              setStatus(ev.message);
+              const m = /^\[(\d+)\/(\d+)\]/.exec(ev.message);
+              if (m) { fileIdx = +m[1]; fileTotal = +m[2]; }
+              const pm = /^Đang bóc băng: (\d+)%/.exec(ev.message);
+              if (pm) {
+                replaceLastLog(ev.message);
+                const pct = ((fileIdx - 1) + (+pm[1]) / 100) / fileTotal * 100;
+                $("progressFill").style.width = Math.max(6, Math.round(pct)) + "%";
+              } else {
+                appendLog(ev.message);
+              }
+              setStatus(fileTotal > 1 && !ev.message.startsWith("[") ? `[${fileIdx}/${fileTotal}] ${ev.message}` : ev.message);
             } else if (ev.type === "progress") {
               appendLog(ev.message);
               const pct = ev.total > 0 ? Math.max(6, Math.round((ev.completed / ev.total) * 100)) : 50;
