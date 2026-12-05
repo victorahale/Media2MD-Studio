@@ -291,17 +291,29 @@ def _call_llm(system_prompt: str, user_text: str, timeout: int = 180) -> str:
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {SUMMARY_API_KEY}"},
         method="POST",
     )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        out = (data["choices"][0]["message"]["content"] or "").strip()
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="ignore")[:300]
-        raise HTTPException(status_code=502, detail=f"Dịch vụ AI báo lỗi {exc.code}: {body}")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Không gọi được dịch vụ AI: {exc}")
+    out = ""
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            out = (data["choices"][0]["message"]["content"] or "").strip()
+            break
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="ignore")[:3000]
+            if exc.code in (500, 502, 503, 504) and attempt < 2:  # Gemini quá tải tạm thời: chờ chút rồi thử lại
+                time.sleep(4 * (attempt + 1))
+                continue
+            print(f"[ai] lỗi {exc.code}: {body[:400]}", flush=True)
+            if exc.code == 429:
+                daily = "perday" in body.lower().replace("_", "")
+                raise HTTPException(status_code=429, detail="AI đã hết lượt " + ("trong ngày của gói Gemini miễn phí — mai thử lại nhé." if daily else "tạm thời (giới hạn gói Gemini miễn phí) — đợi 1–2 phút rồi bấm lại."))
+            if exc.code in (500, 502, 503, 504):
+                raise HTTPException(status_code=503, detail="Máy chủ Gemini đang quá tải (không phải lỗi của bạn) — đợi ít phút rồi bấm lại.")
+            raise HTTPException(status_code=502, detail=f"Dịch vụ AI báo lỗi {exc.code}: {body[:300]}")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Không gọi được dịch vụ AI: {exc}")
     if not out:
         raise HTTPException(status_code=502, detail="Dịch vụ AI không trả về nội dung.")
     return out
@@ -370,16 +382,62 @@ def short_title(
         raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình.")
     if job.short_title or len(job.files) != 1:
         return {"short_title": job.short_title}
-    summary = _require_ai(req.summary)
+    return {"short_title": _make_short_title(job, _require_ai(req.summary))}
+
+
+_SHORT_TRIED: dict[str, float] = {}
+
+
+def _make_short_title(job: "WebJob", summary: str) -> str:
+    """Gọi AI đặt tiêu đề ngắn (lỗi thì ghi nhật ký, 1 giờ sau mới thử lại cho video đó)."""
+    if job.short_title:
+        return job.short_title
+    if time.time() - _SHORT_TRIED.get(job.job_id, 0) < 3600:
+        return ""
+    _SHORT_TRIED[job.job_id] = time.time()
     try:
-        t = _call_llm(SHORT_TITLE_PROMPT, f"Tên tệp / tiêu đề gốc: {job.title}\n\nTÓM TẮT:\n{summary[:3000]}", timeout=60)
-    except HTTPException:
-        return {"short_title": ""}
-    t = " ".join(t.strip().splitlines()[0].split()).strip(" \"'“”*#.:-") if t.strip() else ""
-    if 0 < len(t) <= 80:
-        job.short_title = t
-        job.save()
-    return {"short_title": job.short_title}
+        raw = _call_llm(SHORT_TITLE_PROMPT, f"Tên tệp / tiêu đề gốc: {job.title}\n\nTÓM TẮT:\n{summary[:3000]}", timeout=120)
+    except HTTPException as exc:
+        print(f"[title] Không đặt được tiêu đề ngắn cho {job.job_id}: {exc.detail}", flush=True)
+        return ""
+    lines = [x for x in raw.strip().splitlines() if x.strip()]
+    t = " ".join(lines[0].split()).strip(" \"'“”*#.:-") if lines else ""
+    if t.lower().startswith("tiêu đề"):
+        t = t.split(":", 1)[-1].strip(" \"'“”*")
+    if not (0 < len(t) <= 80):
+        print(f"[title] AI trả tiêu đề không hợp lệ cho {job.job_id}: {raw[:120]!r}", flush=True)
+        return ""
+    job.short_title = t
+    job.save()
+    print(f"[title] {job.job_id}: {t}", flush=True)
+    return t
+
+
+def _short_title_backfill() -> None:
+    """Chạy ngầm: đặt tiêu đề ngắn cho các video cũ đã có bản tóm tắt."""
+    time.sleep(30)
+    while True:
+        try:
+            if SUMMARY_ENABLED:
+                with JOBS_LOCK:
+                    todo = [j for j in JOBS.values() if j.status == "done" and not j.short_title and len(j.files) == 1]
+                for job in todo:
+                    cache = sorted((job.work_dir / "ai").glob("*_summary.json"), key=lambda p: p.stat().st_mtime)
+                    if not cache:
+                        continue
+                    try:
+                        summary = str(json.loads(cache[-1].read_text(encoding="utf-8")).get("summary") or "")
+                    except Exception:
+                        continue
+                    if summary.strip():
+                        _make_short_title(job, summary)
+                        time.sleep(5)  # gọi từ từ, tránh chạm giới hạn mỗi phút
+        except Exception as exc:
+            print(f"[title] backfill: {exc}", flush=True)
+        time.sleep(600)
+
+
+threading.Thread(target=_short_title_backfill, daemon=True).start()
 
 
 @app.post("/api/summarize")
@@ -1451,9 +1509,14 @@ def download_all_zip(
     out_dir = work_dir / "outputs"
     if not out_dir.is_dir():
         raise HTTPException(status_code=404, detail="Không tìm thấy tiến trình.")
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+    short = cc.sanitize_filename(job.short_title) if job and job.short_title else ""
     zip_path = work_dir / f"Media2MD_{job_id}.zip"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for f in sorted(out_dir.rglob("*")):
-            if f.is_file() and ".media" not in f.relative_to(out_dir).parts:
-                zf.write(f, arcname=str(f.relative_to(out_dir)))
-    return FileResponse(path=str(zip_path), filename=f"Media2MD_{job_id}.zip", media_type="application/zip")
+        files = [f for f in sorted(out_dir.rglob("*")) if f.is_file() and ".media" not in f.relative_to(out_dir).parts]
+        for f in files:
+            arc = f"{short}{f.suffix}" if short and len(files) == 1 else str(f.relative_to(out_dir))
+            zf.write(f, arcname=arc)
+    name = f"{short or 'TomTatVideo_' + job_id}.zip"
+    return FileResponse(path=str(zip_path), filename=name, media_type="application/zip")

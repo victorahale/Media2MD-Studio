@@ -843,8 +843,11 @@
       a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     }
+    const safeName = t => (t || "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
     function downloadZip() {
-      if (currentJobId) secureDownload(`/api/jobs/${currentJobId}/download-all`, `TomTatVideo_${currentJobId}.zip`);
+      if (!currentJobId) return;
+      const j = lastJobs.find(x => x.job_id === currentJobId);
+      secureDownload(`/api/jobs/${currentJobId}/download-all`, `${safeName(j && j.short_title) || "TomTatVideo_" + currentJobId}.zip`);
     }
 
     async function copyText(text, ta, btn) {
@@ -1117,12 +1120,17 @@
       head.appendChild(name);
 
       // Tiêu đề ngắn gọn (AI đặt 1 lần từ bản tóm tắt, VD: "Binh pháp Tôn Tử")
+      let shortTitle = (lastJobs.find(j => j.job_id === jobId) || {}).short_title || "";
+      if (shortTitle) { name.textContent = shortTitle; name.dataset.short = "1"; }
+      // Tên tệp khi tải về: dùng tiêu đề ngắn nếu có
+      const shortBase = () => safeName(shortTitle) || fname.replace(/\.[^.]+$/, "");
       const loadShortTitle = summary => {
         if (!summary || name.dataset.short) return;
         name.dataset.short = "1";
         fetch(`/api/jobs/${jobId}/short-title`, { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ summary }) })
           .then(r => r.ok ? r.json() : {}).then(d => {
             if (!d.short_title) return;
+            shortTitle = d.short_title;
             name.textContent = d.short_title;
             if (lastJobs.some(j => j.job_id === jobId && !j.short_title)) refreshJobs();
           }).catch(() => {});
@@ -1678,7 +1686,7 @@
         if (TTS.btn === btn && start == null) return stopSpeech();
         speakChunks(chunks, btn, start || 0, mark, () => mark(-1));
       };
-      // Nút "Chi tiết" cho từng ý (gạch đầu dòng cấp 1) của bản tóm tắt
+      // Nút "Giải thích" cho từng ý (gạch đầu dòng cấp 1) của bản tóm tắt
       const addExplainButtons = pane => {
         pane.querySelectorAll(":scope > ul > li").forEach(li => {
           if (li.querySelector(":scope > .xbtn")) return;
@@ -1687,8 +1695,8 @@
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "xbtn";
-          btn.textContent = "Chi tiết ▾";
-          btn.title = "Giải thích kỹ hơn ý này";
+          btn.textContent = "Giải thích ▾";
+          btn.title = "AI giải thích kỹ ý này dựa trên lời nói trong video, kèm câu gốc để xem / nghe lại";
           const box = document.createElement("div");
           box.className = "xbox";
           box.hidden = true;
@@ -1748,7 +1756,7 @@
             e.stopPropagation();
             box.hidden = !box.hidden;
             btn.classList.toggle("open", !box.hidden);
-            btn.textContent = box.hidden ? "Chi tiết ▾" : "Thu gọn ▴";
+            btn.textContent = box.hidden ? "Giải thích ▾" : "Thu gọn ▴";
             if (!box.hidden && !loaded) load();
           };
         });
@@ -1873,9 +1881,9 @@
         mp3Link.textContent = "Tải MP3";
         mp3Link.title = "Tải âm thanh gốc của video (MP3)";
         mp3Link.setAttribute("download", "");
-        const base = fname.replace(/\.(md|txt)$/i, "");
         mp3Link.onclick = () => {
           if (!media.audio) return false;
+          const base = shortBase();
           const src = media.audio.currentSrc || media.audio.src;
           mp3Link.href = src + (src.includes("?") ? "&" : "?") + "fmt=mp3&dl=" + encodeURIComponent(`${base}.mp3`);
           toast("Đang chuẩn bị MP3... (lần đầu với video dài có thể mất vài giây)");
@@ -1886,7 +1894,7 @@
       const dlBtn = document.createElement("button");
       dlBtn.className = "btn-ghost btn-sm";
       dlBtn.textContent = "Tải về";
-      dlBtn.onclick = () => secureDownload(url, fname);
+      dlBtn.onclick = () => { const ext = (fname.match(/\.[^.]+$/) || [""])[0]; secureDownload(url, shortBase() + ext); };
       head.appendChild(dlBtn);
 
       sticky.appendChild(head);
