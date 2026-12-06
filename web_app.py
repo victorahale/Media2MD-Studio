@@ -935,8 +935,10 @@ def _whisper_align(pcm: bytes, chunks: list[str]) -> list[float] | None:
                 w.setsampwidth(2)
                 w.setframerate(24000)
                 w.writeframes(pcm)
+            # Tắt các ngưỡng "bỏ đoạn" để Whisper không lặng lẽ bỏ qua nửa sau bài đọc
             segs, _ = model.transcribe(tmp, language="vi" if vi else None, word_timestamps=True, beam_size=1,
-                                       condition_on_previous_text=False, vad_filter=False)
+                                       condition_on_previous_text=False, vad_filter=True,
+                                       no_speech_threshold=None, log_prob_threshold=None, compression_ratio_threshold=None)
             theirs: list[str] = []
             times: list[float] = []
             for sg in segs:
@@ -954,6 +956,16 @@ def _whisper_align(pcm: bytes, chunks: list[str]) -> list[float] | None:
                 pass
     if not theirs:
         return None
+    total = len(pcm) / 2 / 24000
+    print(f"[tts] Whisper nghe được {len(theirs)} từ / văn bản {len(ours)} từ, tới giây {times[-1]:.0f}/{total:.0f}.", flush=True)
+    return _marks_from_words(pcm, chunks, ours, owner, theirs, times)
+
+
+def _marks_from_words(pcm: bytes, chunks: list[str], ours: list[str], owner: list[int],
+                      theirs: list[str], times: list[float]) -> list[float] | None:
+    import difflib
+    n = len(chunks)
+    total = len(pcm) / 2 / 24000
     sm = difflib.SequenceMatcher(None, ours, theirs, autojunk=False)
     match: dict[int, int] = {}
     for blk in sm.get_matching_blocks():
@@ -962,8 +974,6 @@ def _whisper_align(pcm: bytes, chunks: list[str]) -> list[float] | None:
     first_word: dict[int, int] = {}
     for i, ci in enumerate(owner):
         first_word.setdefault(ci, i)
-    # tốc độ đọc trung bình (giây / từ) để lùi từ một từ khớp giữa câu về đầu câu
-    total = len(pcm) / 2 / 24000
     sec_per_word = max(0.15, min(0.6, (times[-1] - times[0]) / max(1, len(theirs) - 1))) if len(theirs) > 1 else 0.3
     out: list[float | None] = [None] * n
     for ci in range(n):
@@ -971,17 +981,15 @@ def _whisper_align(pcm: bytes, chunks: list[str]) -> list[float] | None:
             continue
         start = first_word[ci]
         end = next((first_word[c] for c in range(ci + 1, n) if c in first_word), len(ours))
-        # lấy vài từ khớp sớm nhất trong câu, mỗi từ cho 1 ước lượng "đầu câu", chọn trung vị cho chắc
         guesses = []
         for k in range(start, end):
             if k in match:
                 j = match[k]
-                back = k - start  # số từ đứng trước trong câu
-                jb = j - back
+                back = k - start
                 if back == 0:
                     guesses.append(times[j])
-                elif jb >= 0 and back <= 6:
-                    guesses.append(times[jb])  # từ nhận dạng ở vị trí tương ứng đầu câu
+                elif j - back >= 0 and back <= 6:
+                    guesses.append(times[j - back])
                 else:
                     guesses.append(times[j] - back * sec_per_word)
                 if len(guesses) >= 3:
@@ -989,43 +997,65 @@ def _whisper_align(pcm: bytes, chunks: list[str]) -> list[float] | None:
         if guesses:
             guesses.sort()
             out[ci] = max(0.0, guesses[len(guesses) // 2] - 0.12)
+    # Loại mốc vô lý: giữ dãy tăng dần dài nhất, rồi bỏ mốc làm 1 đoạn nhanh / chậm bất thường so với số chữ
     hits = [k for k in range(n) if out[k] is not None]
-    if len(hits) < max(2, int(n * 0.4)):
-        print(f"[tts] Căn mốc bằng nhận giọng nói chỉ khớp {len(hits)}/{n} câu, dùng cách dự phòng. "
-              f"Nghe được: {' '.join(theirs[:40])!r} | Văn bản: {' '.join(ours[:40])!r}", flush=True)
+    if hits:
+        best_len, prev = [1] * len(hits), [-1] * len(hits)
+        for x in range(len(hits)):
+            for y in range(x):
+                if out[hits[y]] < out[hits[x]] and best_len[y] + 1 > best_len[x]:
+                    best_len[x], prev[x] = best_len[y] + 1, y
+        x = max(range(len(hits)), key=lambda t: best_len[t])
+        keep = set()
+        while x != -1:
+            keep.add(hits[x])
+            x = prev[x]
+        for k in hits:
+            if k not in keep:
+                out[k] = None
+    clen = [len(c) + 1 for c in chunks]
+    rate = total / max(1, sum(clen))
+    cum = [0.0]
+    for c in clen:
+        cum.append(cum[-1] + c)
+    for _ in range(n):
+        anchors = [k for k in range(n) if out[k] is not None and k > 0]
+        pts = [(0, 0.0)] + [(k, float(out[k])) for k in anchors] + [(n, total)]
+        bad = None
+        for (ka, ta), (kb, tb) in zip(pts, pts[1:]):
+            exp = (cum[kb] - cum[ka]) * rate
+            if tb - ta < 0.35 * exp - 0.5 or tb - ta > 3.0 * exp + 2.0:
+                cand = [k for k in (ka, kb) if 0 < k < n]
+                if cand:  # bỏ mốc lệch xa đường ước lượng hơn
+                    bad = max(cand, key=lambda k: abs(float(out[k]) - cum[k] * rate))
+                break
+        if bad is None:
+            break
+        out[bad] = None
+    out[0] = 0.0
+    good = [k for k in range(n) if out[k] is not None]
+    print(f"[tts] Căn mốc bằng nhận giọng nói: khớp {len(good)}/{n} câu.", flush=True)
+    if len(good) < 2 and n > 3:
         return None
-    # bỏ các mốc đi lùi (khớp nhầm): giữ dãy tăng dần dài nhất
-    idx = hits
-    best_len = [1] * len(idx)
-    prev = [-1] * len(idx)
-    for x in range(len(idx)):
-        for y in range(x):
-            if out[idx[y]] < out[idx[x]] and best_len[y] + 1 > best_len[x]:
-                best_len[x], prev[x] = best_len[y] + 1, y
-    x = max(range(len(idx)), key=lambda t: best_len[t])
-    keep = set()
-    while x != -1:
-        keep.add(idx[x])
-        x = prev[x]
-    for k in hits:
-        if k not in keep:
-            out[k] = None
-    print(f"[tts] Căn mốc bằng nhận giọng nói: khớp {len(keep)}/{n} câu.", flush=True)
-    out[0] = 0.0 if out[0] is None else out[0]
-    res: list[float] = []
-    for k in range(n):  # câu không khớp: nội suy giữa 2 câu khớp gần nhất theo số chữ
-        if out[k] is None:
-            lo = max(h for h in range(k) if out[h] is not None)
-            nxt = [h for h in range(k + 1, n) if out[h] is not None]
-            hi_t = out[nxt[0]] if nxt else total
-            hi = nxt[0] if nxt else n
-            span = sum(len(chunks[j]) + 1 for j in range(lo, hi)) or 1
-            done = sum(len(chunks[j]) + 1 for j in range(lo, k))
-            out[k] = out[lo] + (hi_t - out[lo]) * done / span
-        res.append(round(min(float(out[k]), total), 2))
+    # Câu chưa có mốc: căn theo chỗ ngắt nghỉ trong đoạn âm thanh giữa 2 mốc khớp gần nhất
+    res = [float(x) if x is not None else 0.0 for x in out]
+    bounds = good + [n]
+    for a, b in zip(bounds, bounds[1:]):
+        if b - a <= 1:
+            continue
+        t0 = float(out[a])
+        t1 = float(out[b]) if b < n else total
+        sl = pcm[int(t0 * 24000) * 2:int(t1 * 24000) * 2]
+        dur = len(sl) / 2 / 24000
+        span = cum[b] - cum[a] or 1
+        est = [dur * (cum[k] - cum[a]) / span for k in range(a, b)]
+        loc = _align_marks(sl, est, [len(chunks[k]) for k in range(a, b)]) if dur > 1 else est
+        for i, k in enumerate(range(a, b)):
+            if k != a:
+                res[k] = t0 + loc[i]
     for k in range(1, n):
         res[k] = max(res[k], res[k - 1] + 0.05)
-    return res
+    return [round(min(x, total), 2) for x in res]
 
 
 def _best_marks(pcm: bytes, est: list[float], chunks: list[str]) -> list[float]:
@@ -1124,7 +1154,7 @@ def _build_summary_tts(tts_dir: Path, chunks: list[str]) -> tuple[Path, Path]:
         for f in tts_dir.glob(f"sum_{key}_*.pcm"):
             f.unlink(missing_ok=True)
         marks = _best_marks(bytes(pcm_all), marks, chunks)
-        meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000, "v": 4,
+        meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000, "v": 5,
                                          "provider": "azure" if use_azure else "gemini"}), encoding="utf-8")
         (tts_dir / f"sum_{key}.pending.json").unlink(missing_ok=True)
     return audio_path, meta_path
@@ -1215,7 +1245,7 @@ def tts_summary(
             raise HTTPException(status_code=429, detail=_DAILY_MSG)
         raise HTTPException(status_code=429, detail=f"Giọng AI đang quá giới hạn mỗi phút (429), máy chủ sẽ tự thử lại sau ít phút. {qe.raw[:200]}")
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    if meta.get("v") != 4 and len(meta.get("marks", [])) == len(chunks) and audio_path.name not in _REALIGNING:
+    if meta.get("v") != 5 and len(meta.get("marks", [])) == len(chunks) and audio_path.name not in _REALIGNING:
         # Giọng AI tạo từ bản cũ: căn lại mốc câu ở chế độ chạy ngầm (1 lần, không tốn API) — vẫn nghe được ngay
         _REALIGNING.add(audio_path.name)
 
@@ -1225,7 +1255,7 @@ def tts_summary(
                 r = subprocess.run([cc._resolve_ffmpeg_bin(), "-loglevel", "error", "-i", str(audio_path), "-f", "s16le", "-ac", "1", "-ar", "24000", "pipe:1"],
                                    capture_output=True, check=True, timeout=300)
                 m["marks"] = _best_marks(r.stdout, m["marks"], chunks)
-                m["v"] = 4
+                m["v"] = 5
                 meta_path.write_text(json.dumps(m), encoding="utf-8")
                 print(f"[tts] Đã căn lại mốc câu: {audio_path.name}", flush=True)
             except Exception as exc:
