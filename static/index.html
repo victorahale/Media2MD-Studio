@@ -374,7 +374,22 @@
       .seek { min-width: 40px; }
       .seek-pos { min-width: 34px; font-size: 12px; }
       .result-sticky { top: 0; }
+      /* Chế độ đọc trên điện thoại: có kết quả thì thu gọn phần nhập, nhường chỗ cho chữ */
+      .brand p { display: none; }
+      .brand h1 { font-size: 16px; }
+      .side-toggle { display: none; }
+      body.has-result .side-toggle { display: flex; }
+      body.has-result.side-collapsed .side-scroll, body.has-result.side-collapsed .side-foot { display: none; }
+      body.has-result.side-collapsed .side { border-bottom: none; background: transparent; }
+      body.has-result:not(.side-collapsed) .st-chev { transform: rotate(180deg); }
+      body.has-result.side-collapsed .main { padding-top: 4px; }
+      .result-head .btn-sm { padding: 4px 8px; font-size: 12px; }
+      .fulltext, .summary-body { line-height: 1.65; }
     }
+    .side-toggle { display: none; align-items: center; gap: 8px; margin: 10px 14px 0; padding: 10px 14px; border: 1px dashed var(--border-strong);
+      border-radius: 10px; background: #fff; color: var(--primary); font-weight: 600; font-size: 14px; }
+    .side-toggle .st-text { flex: 1; text-align: left; }
+    .side-toggle .st-chev { color: var(--muted); transition: transform .2s; }
   </style>
 </head>
 <body>
@@ -417,6 +432,9 @@
     <div class="workspace">
       <!-- ===== Cột trái: đầu vào & tuỳ chọn ===== -->
       <aside class="side">
+        <button type="button" id="sideToggle" class="side-toggle" onclick="toggleSide()">
+          <span class="st-plus">＋</span><span class="st-text">Chuyển video mới</span><span class="st-chev">▾</span>
+        </button>
         <div class="side-scroll">
           <section class="section">
             <h2 class="section-title"><span class="step">1</span>Nguồn nội dung</h2>
@@ -1117,7 +1135,17 @@
       return vi / letters > 0.03;
     }
 
+    // Điện thoại: có kết quả thì thu gọn cột nhập (bấm "Chuyển video mới" để mở lại)
+    function toggleSide(force) {
+      const collapse = typeof force === "boolean" ? force : !document.body.classList.contains("side-collapsed");
+      document.body.classList.toggle("side-collapsed", collapse);
+    }
+    function enterReadingMode() {
+      if (document.body.classList.contains("has-result")) return;
+      document.body.classList.add("has-result", "side-collapsed");
+    }
     async function renderResult(jobId, f) {
+      enterReadingMode();
       const url = `/api/jobs/${jobId}/download/${encodeURIComponent(f)}`;
       const fname = f.split("/").pop();
       const card = document.createElement("div");

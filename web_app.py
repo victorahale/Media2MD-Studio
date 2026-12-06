@@ -55,7 +55,11 @@ TTS_MODEL = os.environ.get("TTS_MODEL", "gemini-3.8-flash-tts").strip()
 TTS_VOICE = os.environ.get("TTS_VOICE", "Kore").strip() or "Kore"
 TTS_STYLE = os.environ.get("TTS_STYLE", "Đọc bằng tiếng Việt, giọng tự nhiên, ấm áp, rõ ràng như người dẫn chương trình podcast.").strip()
 TTS_API_BASE = os.environ.get("TTS_API_BASE", "https://generativelanguage.googleapis.com/v1beta").strip().rstrip("/")
-GEMINI_TTS_OK = bool(TTS_MODEL and SUMMARY_API_KEY and ("generativelanguage.googleapis.com" in SUMMARY_API_BASE or os.environ.get("TTS_API_BASE")))
+# Key riêng cho giọng đọc (để trống = dùng chung SUMMARY_API_KEY)
+TTS_API_KEY = os.environ.get("TTS_API_KEY", "").strip() or SUMMARY_API_KEY
+GEMINI_TTS_OK = bool(TTS_MODEL and TTS_API_KEY and (os.environ.get("TTS_API_KEY", "").strip()
+                                                    or "generativelanguage.googleapis.com" in SUMMARY_API_BASE
+                                                    or os.environ.get("TTS_API_BASE")))
 # Giọng dự phòng: Azure Speech (gói Free F0 miễn phí 0,5 triệu ký tự/tháng) — dùng khi Gemini hết lượt / lỗi
 AZURE_SPEECH_KEY = os.environ.get("AZURE_SPEECH_KEY", "").strip()
 AZURE_SPEECH_REGION = os.environ.get("AZURE_SPEECH_REGION", "").strip()
@@ -668,11 +672,43 @@ class TtsRequest(BaseModel):
     job_id: str
 
 
+# Giới hạn số ký tự đọc bằng Gemini mỗi tháng (0 = không giới hạn) — để key trả phí không vượt ngân sách
+TTS_MONTHLY_CHARS = int(os.environ.get("TTS_MONTHLY_CHARS", "0") or 0)
+_USAGE_LOCK = threading.Lock()
+
+
+def _tts_usage(add: int = 0) -> int:
+    """Số ký tự đã đọc bằng Gemini trong tháng này (lưu ở JOBS_DIR/tts_usage.json)."""
+    path = JOBS_ROOT / "tts_usage.json"
+    month = time.strftime("%Y-%m")
+    with _USAGE_LOCK:
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            d = {}
+        if d.get("month") != month:
+            d = {"month": month, "chars": 0}
+        if add:
+            d["chars"] = int(d.get("chars", 0)) + add
+            path.write_text(json.dumps(d), encoding="utf-8")
+        return int(d.get("chars", 0))
+
+
 def _gemini_tts_wav(text: str) -> bytes:
+    if TTS_MONTHLY_CHARS and _tts_usage() + len(text) > TTS_MONTHLY_CHARS:
+        print(f"[tts] Đã dùng hết hạn mức tháng của Gemini ({_tts_usage()}/{TTS_MONTHLY_CHARS} ký tự)", flush=True)
+        raise TtsQuotaError(True, 0, "đã dùng hết hạn mức ký tự tháng này (TTS_MONTHLY_CHARS)")
+    wav = _gemini_tts_wav_raw(text)
+    if TTS_MONTHLY_CHARS:
+        _tts_usage(len(text))
+    return wav
+
+
+def _gemini_tts_wav_raw(text: str) -> bytes:
     """Gọi Gemini TTS (Interactions API), trả về WAV 24 kHz mono. Thử lại kiểu generateContent nếu cần."""
     import base64
     base = TTS_API_BASE
-    headers = {"Content-Type": "application/json", "x-goog-api-key": SUMMARY_API_KEY}
+    headers = {"Content-Type": "application/json", "x-goog-api-key": TTS_API_KEY}
     content: dict[str, Any] = {"type": "text", "text": text}
     if TTS_STYLE:
         content["annotations"] = [{"type": "speech_metadata", "style": TTS_STYLE}]
@@ -1217,6 +1253,8 @@ def _build_summary_tts(tts_dir: Path, chunks: list[str]) -> tuple[Path, Path]:
         meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000, "v": 5,
                                          "provider": "azure" if use_azure else "gemini", "full": True}), encoding="utf-8")
         (tts_dir / f"sum_{key}.pending.json").unlink(missing_ok=True)
+        for f in (tts_dir / f"sum_{key}_prev.m4a", tts_dir / f"sum_{key}_prev.json"):
+            f.unlink(missing_ok=True)  # đã có bản đủ: bỏ bản cũ bị thiếu
     return audio_path, meta_path
 
 
@@ -1286,8 +1324,9 @@ def tts_summary(
             om = json.loads(old_meta.read_text(encoding="utf-8"))
             if not om.get("full") and om.get("provider") != "azure" and _tts_too_short(sum(len(c) + 1 for c in chunks), float(om.get("duration") or 0)):
                 print(f"[tts] Giọng AI cũ bị thiếu nội dung ({om.get('duration', 0):.0f} giây cho {sum(len(c) for c in chunks)} ký tự) → tạo lại", flush=True)
-                old_meta.unlink(missing_ok=True)
-                (tts_dir / f"sum_{key}.m4a").unlink(missing_ok=True)
+                # giữ bản cũ để vẫn nghe giọng AI trong lúc chờ tạo bản đủ (vd. đang hết lượt)
+                old_meta.replace(tts_dir / f"sum_{key}_prev.json")
+                (tts_dir / f"sum_{key}.m4a").replace(tts_dir / f"sum_{key}_prev.m4a")
                 (tts_dir / f"sum_{key}.mp3").unlink(missing_ok=True)
         except Exception:
             pass
@@ -1309,14 +1348,23 @@ def tts_summary(
                     pass
         if not pending.exists():  # ghi nhớ việc cần làm: lỡ hết lượt thì máy chủ tự làm tiếp
             pending.write_text(json.dumps({"chunks": chunks, "slot": req.slot}, ensure_ascii=False), encoding="utf-8")
+    prev_audio, prev_meta = tts_dir / f"sum_{key}_prev.m4a", tts_dir / f"sum_{key}_prev.json"
+    using_prev = False
     try:
         audio_path, meta_path = _build_summary_tts(tts_dir, chunks)
+        prev_audio.unlink(missing_ok=True)
+        prev_meta.unlink(missing_ok=True)
     except TtsQuotaError as qe:
-        if qe.daily:
+        if prev_audio.exists() and prev_meta.exists():  # chưa tạo lại được: tạm phát bản cũ (máy chủ sẽ tự tạo bản đủ sau)
+            audio_path, meta_path, using_prev = prev_audio, prev_meta, True
+        elif qe.daily and "tháng" in qe.raw:
+            raise HTTPException(status_code=429, detail="Đã dùng hết hạn mức giọng AI đặt cho tháng này — tạm đọc bằng giọng máy, sang tháng sẽ tự dùng lại giọng AI.")
+        elif qe.daily:
             raise HTTPException(status_code=429, detail=_DAILY_MSG)
-        raise HTTPException(status_code=429, detail=f"Giọng AI đang quá giới hạn mỗi phút (429), máy chủ sẽ tự thử lại sau ít phút. {qe.raw[:200]}")
+        else:
+            raise HTTPException(status_code=429, detail=f"Giọng AI đang quá giới hạn mỗi phút (429), máy chủ sẽ tự thử lại sau ít phút. {qe.raw[:200]}")
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    if meta.get("v") != 5 and len(meta.get("marks", [])) == len(chunks) and audio_path.name not in _REALIGNING:
+    if not using_prev and meta.get("v") != 5 and len(meta.get("marks", [])) == len(chunks) and audio_path.name not in _REALIGNING:
         # Giọng AI tạo từ bản cũ: căn lại mốc câu ở chế độ chạy ngầm (1 lần, không tốn API) — vẫn nghe được ngay
         _REALIGNING.add(audio_path.name)
 
