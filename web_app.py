@@ -282,9 +282,50 @@ TRANSLATE_PROMPT = (
 TRANSLATE_CHUNK_CHARS = 12000
 
 
+# Model dự phòng (cùng Gemini, hạn mức miễn phí riêng): model chính hết lượt thì dùng model nhẹ hơn
+_FB = os.environ.get("SUMMARY_FALLBACK_MODEL")
+SUMMARY_FALLBACK_MODEL = (_FB.strip() if _FB is not None else
+                          ("gemini-2.5-flash-lite" if "generativelanguage.googleapis.com" in SUMMARY_API_BASE else ""))
+if SUMMARY_FALLBACK_MODEL.lower() in ("none", "off", "0") or SUMMARY_FALLBACK_MODEL == SUMMARY_MODEL:
+    SUMMARY_FALLBACK_MODEL = ""
+_LLM_BLOCK: dict[str, float] = {}  # model → hết lượt ngày tới lúc nào
+
+
+def _quota_reset_text() -> str:
+    """Hạn mức ngày của Gemini làm mới lúc 0 giờ giờ Thái Bình Dương = 14–15 giờ chiều giờ Việt Nam."""
+    try:
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        pt = datetime.now(ZoneInfo("America/Los_Angeles"))
+        nxt = (pt + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return nxt.astimezone(ZoneInfo("Asia/Ho_Chi_Minh")).strftime("%H:%M")
+    except Exception:
+        return "14–15 giờ chiều"
+
+
 def _call_llm(system_prompt: str, user_text: str, timeout: int = 180) -> str:
+    models = [m for m in (SUMMARY_MODEL, SUMMARY_FALLBACK_MODEL) if m]
+    last: HTTPException | None = None
+    for i, model in enumerate(models):
+        if time.time() < _LLM_BLOCK.get(model, 0) and i < len(models) - 1:
+            continue  # model này đang hết lượt ngày: dùng luôn model dự phòng
+        try:
+            return _call_llm_model(model, system_prompt, user_text, timeout)
+        except HTTPException as exc:
+            last = exc
+            if exc.status_code != 429:
+                raise
+            if "trong ngày" in str(exc.detail):
+                _LLM_BLOCK[model] = time.time() + 1800
+            if i < len(models) - 1:
+                print(f"[ai] {model} hết lượt → chuyển sang {models[i + 1]}", flush=True)
+    assert last is not None
+    raise last
+
+
+def _call_llm_model(model: str, system_prompt: str, user_text: str, timeout: int = 180) -> str:
     payload = json.dumps({
-        "model": SUMMARY_MODEL,
+        "model": model,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_text},
@@ -312,7 +353,7 @@ def _call_llm(system_prompt: str, user_text: str, timeout: int = 180) -> str:
             print(f"[ai] lỗi {exc.code}: {body[:400]}", flush=True)
             if exc.code == 429:
                 daily = "perday" in body.lower().replace("_", "")
-                raise HTTPException(status_code=429, detail="AI đã hết lượt " + ("trong ngày của gói Gemini miễn phí — mai thử lại nhé." if daily else "tạm thời (giới hạn gói Gemini miễn phí) — đợi 1–2 phút rồi bấm lại."))
+                raise HTTPException(status_code=429, detail="AI đã hết lượt " + (f"trong ngày của gói Gemini miễn phí — lượt mới có lại lúc {_quota_reset_text()} (giờ Việt Nam)." if daily else "tạm thời (giới hạn gói Gemini miễn phí) — đợi 1–2 phút rồi bấm lại."))
             if exc.code in (500, 502, 503, 504):
                 raise HTTPException(status_code=503, detail="Máy chủ Gemini đang quá tải (không phải lỗi của bạn) — đợi ít phút rồi bấm lại.")
             raise HTTPException(status_code=502, detail=f"Dịch vụ AI báo lỗi {exc.code}: {body[:300]}")
@@ -803,7 +844,7 @@ def _to_pcm24k(wav_bytes: bytes) -> bytes:
 _TTS_DAILY_BLOCK = {"until": 0.0}  # hết lượt trong ngày: tạm ngưng gọi Gemini tới thời điểm này
 TTS_RETRY_SECONDS = int(os.environ.get("TTS_RETRY_SECONDS", "3600"))  # hết lượt ngày: cứ mỗi 1 giờ thử lại 1 lần
 _DAILY_MSG = ("Hết lượt giọng AI trong ngày của gói Gemini (429 · giới hạn theo ngày). "
-              "Máy chủ sẽ tự tạo tiếp khi có lượt lại, không cần bấm gì — xong là nghe được giọng AI.")
+              "Máy chủ sẽ tự tạo tiếp khi có lượt lại (khoảng 14–15 giờ chiều giờ VN), không cần bấm gì.")
 
 
 def _silences(pcm: bytes) -> list[tuple[float, float]]:
