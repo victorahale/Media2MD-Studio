@@ -1062,6 +1062,11 @@ def _best_marks(pcm: bytes, est: list[float], chunks: list[str]) -> list[float]:
     return _whisper_align(pcm, chunks) or _align_marks(pcm, est, [len(c) for c in chunks])
 
 
+def _tts_too_short(chars: int, dur: float) -> bool:
+    """Gemini đôi khi đọc thiếu (âm thanh ngắn hơn nhiều so với số chữ). Giọng đọc thường ~15–18 ký tự/giây."""
+    return chars > 200 and (dur <= 0 or chars / dur > 24)
+
+
 def _summary_key(chunks: list[str]) -> str:
     import hashlib
     return hashlib.sha1(f"{TTS_MODEL}|{TTS_VOICE}|{TTS_STYLE}|".encode("utf-8") + "\n".join(chunks).encode("utf-8")).hexdigest()[:20]
@@ -1109,17 +1114,31 @@ def _build_summary_tts(tts_dir: Path, chunks: list[str]) -> tuple[Path, Path]:
                     else:
                         if time.time() < _TTS_DAILY_BLOCK["until"]:
                             raise TtsQuotaError(True, 0, "đang tạm ngưng vì đã hết lượt trong ngày")
-                        for attempt in range(4):
-                            try:
-                                part.write_bytes(_to_pcm24k(_gemini_tts_wav(text)))
-                                break
-                            except TtsQuotaError as qe:
-                                if qe.daily:
-                                    _TTS_DAILY_BLOCK["until"] = time.time() + TTS_RETRY_SECONDS
-                                    raise
-                                if attempt == 3 or AZURE_OK:  # có Azure thì chuyển luôn, khỏi chờ
-                                    raise
-                                time.sleep(min(65.0, qe.wait + 2))  # chờ đúng thời gian Gemini yêu cầu rồi làm tiếp
+                        def gen(t: str) -> bytes:
+                            for attempt in range(4):
+                                try:
+                                    return _to_pcm24k(_gemini_tts_wav(t))
+                                except TtsQuotaError as qe:
+                                    if qe.daily:
+                                        _TTS_DAILY_BLOCK["until"] = time.time() + TTS_RETRY_SECONDS
+                                        raise
+                                    if attempt == 3 or AZURE_OK:  # có Azure thì chuyển luôn, khỏi chờ
+                                        raise
+                                    time.sleep(min(65.0, qe.wait + 2))  # chờ đúng thời gian Gemini yêu cầu rồi làm tiếp
+                            raise TtsQuotaError(False, 0, "quá giới hạn")
+
+                        data = gen(text)
+                        if _tts_too_short(len(text), len(data) / 2 / 24000):
+                            # Gemini đọc thiếu: tách đoạn nhỏ (~800 ký tự) rồi đọc lại từng phần
+                            print(f"[tts] Gemini đọc thiếu ({len(text)} ký tự / {len(data) / 48000:.0f} giây) → tách nhỏ đọc lại", flush=True)
+                            groups: list[list[int]] = [[]]
+                            for i in idxs:
+                                if groups[-1] and sum(len(chunks[x]) + 1 for x in groups[-1]) + len(chunks[i]) > 800:
+                                    groups.append([])
+                                groups[-1].append(i)
+                            small = b"\x00\x00" * int(24000 * 0.25)
+                            data = small.join(gen(" ".join(chunks[x] for x in g)) for g in groups)
+                        part.write_bytes(data)
                 pcm = part.read_bytes()
                 start = len(pcm_all) / 2 / 24000
                 dur = len(pcm) / 2 / 24000
@@ -1155,7 +1174,7 @@ def _build_summary_tts(tts_dir: Path, chunks: list[str]) -> tuple[Path, Path]:
             f.unlink(missing_ok=True)
         marks = _best_marks(bytes(pcm_all), marks, chunks)
         meta_path.write_text(json.dumps({"marks": marks, "duration": len(pcm_all) / 2 / 24000, "v": 5,
-                                         "provider": "azure" if use_azure else "gemini"}), encoding="utf-8")
+                                         "provider": "azure" if use_azure else "gemini", "full": True}), encoding="utf-8")
         (tts_dir / f"sum_{key}.pending.json").unlink(missing_ok=True)
     return audio_path, meta_path
 
@@ -1220,6 +1239,17 @@ def tts_summary(
     tts_dir = job.work_dir / "ai" / "tts"
     tts_dir.mkdir(parents=True, exist_ok=True)
     key = _summary_key(chunks)
+    old_meta = tts_dir / f"sum_{key}.json"
+    if old_meta.exists() and not req.check_only:
+        try:  # giọng AI tạo trước đây bị Gemini đọc thiếu (âm thanh quá ngắn so với chữ) → bỏ để tạo lại cho đủ
+            om = json.loads(old_meta.read_text(encoding="utf-8"))
+            if not om.get("full") and om.get("provider") != "azure" and _tts_too_short(sum(len(c) + 1 for c in chunks), float(om.get("duration") or 0)):
+                print(f"[tts] Giọng AI cũ bị thiếu nội dung ({om.get('duration', 0):.0f} giây cho {sum(len(c) for c in chunks)} ký tự) → tạo lại", flush=True)
+                old_meta.unlink(missing_ok=True)
+                (tts_dir / f"sum_{key}.m4a").unlink(missing_ok=True)
+                (tts_dir / f"sum_{key}.mp3").unlink(missing_ok=True)
+        except Exception:
+            pass
     pending = tts_dir / f"sum_{key}.pending.json"
     ready = (tts_dir / f"sum_{key}.m4a").exists() and (tts_dir / f"sum_{key}.json").exists()
     if not ready:
